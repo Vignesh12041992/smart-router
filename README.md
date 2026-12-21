@@ -118,6 +118,9 @@ Details that keep routing correct:
   one picked for your message.
 - **Hidden context is ignored.** Claude Code adds `<system-reminder>` blocks (CLAUDE.md, todo
   lists) to your message. They are not routed, so "hey" stays `micro`.
+- **Doubt moves a prompt up, not down.** A "chit-chat" pick that is long or has a code block goes to
+  `general`. A very complex prompt goes to `reasoner`. A pick the engine is unsure of (below 60%
+  confidence) moves up one tier. Set `SMART_ROUTER_ESCALATE=off` to route on keywords alone.
 - **Claude Code's own background calls** (Haiku for titles and summaries) are left alone.
 - **Requests are adjusted to fit Haiku.** Claude Code shapes each request for the model you chose.
   When Smart Router sends it to Haiku instead, it caps output at 64K tokens and leaves out
@@ -184,8 +187,9 @@ Clients that send the whole conversation, such as Claude Code, get nothing added
 a summary.
 
 **Sessions.** A session is one conversation. It comes from, in order: the `X-Smart-Router-Session`
-header, Claude Code's conversation id, the OpenAI `user` field, or else the client's address.
-Send your own `X-Smart-Router-Session` to keep conversations apart.
+header, Claude Code's conversation id, the OpenAI `user` field, or else a fingerprint of the client (its address, API key and tool name; the
+key is hashed). Two windows of the same tool look identical, so send your own
+`X-Smart-Router-Session` to keep those conversations apart.
 
 **Storage.** Memory lives inside the Smart Router process. It is cleared on restart, and sessions
 idle for 6 hours are dropped. To share memory between several Smart Router processes, point
@@ -298,6 +302,7 @@ All settings are optional environment variables.
 | `SMART_ROUTER_CLAUDE_PROVIDER` | `anthropic` | `openrouter` sends Claude Code to OpenRouter |
 | `OPENROUTER_API_KEY` | — | Key for OpenAI-format tools |
 | `SMART_ROUTER_<TIER>_MODEL` | `openrouter/free` | OpenRouter model per tier |
+| `SMART_ROUTER_ESCALATE` | on | `off` stops long, complex or unsure prompts moving up a tier |
 | `SMART_ROUTER_MEMORY` | on | `off` turns memory off |
 | `SMART_ROUTER_MEMORY_TOKENS` | `2000` | Most tokens of earlier context per request |
 | `OMNIROUTE_URL`, `OMNIROUTE_API_KEY` | — | Keep memory in an OmniRoute server |

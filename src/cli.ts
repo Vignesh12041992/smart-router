@@ -42,6 +42,7 @@ Environment:
   OPENROUTER_API_KEY                Key for OpenAI-style tools (forwarded to OpenRouter)
   SMART_ROUTER_<TIER>_MODEL         OpenRouter model per tier
   SMART_ROUTER_CLAUDE_PROVIDER      Set to "openrouter" to send Claude Code to OpenRouter instead
+  SMART_ROUTER_ESCALATE             Move long, complex or unsure prompts up a tier (default: on). "off" turns it off
   SMART_ROUTER_MEMORY               Conversation memory across model switches (default: on). "off" turns it off
   SMART_ROUTER_MEMORY_TOKENS        Most tokens of earlier context per request (default: 2000); older turns are summarized
       --host <address>              Host for "serve" (default: 127.0.0.1)

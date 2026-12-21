@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { IntelligentRouter, classifyWithKeywords } from "../dist/index.js";
+import { IntelligentRouter, classifyWithKeywords, escalateTier } from "../dist/index.js";
 import { MemoryCacheService } from "../dist/services/cache.js";
 
 test("keyword engine picks the right tier", () => {
@@ -87,6 +87,65 @@ test("engine=auto never downloads Laya when it is not cached", async () => {
     globalThis.fetch = origFetch;
     delete process.env.LAYA_CACHE;
   }
+});
+
+test("escalateTier: complexity moves a pick up", () => {
+  assert.equal(escalateTier("micro", 0.3, 1, true), "micro");
+  assert.equal(escalateTier("micro", 1.1, 1, true), "general");      // long or code-heavy "chit-chat"
+  assert.equal(escalateTier("coder", 1.5, 0.9, true), "coder");
+  assert.equal(escalateTier("coder", 2.5, 0.9, true), "reasoner");
+  assert.equal(escalateTier("general", 2.4, 0.9, true), "reasoner");
+  assert.equal(escalateTier("micro", 2.6, 0.9, true), "reasoner");   // both rules apply
+});
+
+test("escalateTier: low confidence moves up one tier, but only when confidence is meaningful", () => {
+  assert.equal(escalateTier("micro", 0.3, 0.55, true), "general");
+  assert.equal(escalateTier("general", 1, 0.55, true), "reasoner");
+  assert.equal(escalateTier("coder", 1.4, 0.55, true), "reasoner");
+  assert.equal(escalateTier("reasoner", 2, 0.55, true), "reasoner");
+  assert.equal(escalateTier("general", 1, 0.5, false), "general");    // keyword engine matched nothing: no idea, not doubt
+  assert.equal(escalateTier("coder", 1.4, 0.6, true), "coder");       // 0.6 is the line; below it escalates
+});
+
+test("keyword engine: signal is false only when no hint word matched", () => {
+  assert.equal(classifyWithKeywords("hello there").signal, true);
+  assert.equal(classifyWithKeywords("what is the capital of france").signal, false);
+});
+
+test("keyword engine: code blocks raise the complexity score", () => {
+  const plain = classifyWithKeywords("look at this");
+  const withCode = classifyWithKeywords("look at this\n```\nx = 1\n```");
+  assert.ok(withCode.score > plain.score);
+});
+
+test("keyword engine knows architecture and security words", () => {
+  assert.equal(classifyWithKeywords("Design a distributed rate limiter with Redis and explain the tradeoffs").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Review my pull request for security issues").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Why does my React component re-render on every keystroke?").tier, "coder");
+});
+
+test("router escalates a long no-keyword prompt off the cheap tier, and escalation can be turned off", async () => {
+  const long = "please look at the following notes and tell me what you think ".repeat(12); // ~130 words, no hint words
+  const on = new IntelligentRouter({ engine: "keyword", models: [] });
+  await on.init();
+  const off = new IntelligentRouter({ engine: "keyword", models: [], escalate: false });
+  await off.init();
+  assert.equal((await on.processRequest("thanks! " + long)).tier, "general");
+  assert.equal((await off.processRequest("thanks! " + long)).tier, "micro");
+});
+
+test("router: Laya's low confidence escalates the tier it picked", async () => {
+  const laya = {
+    async systemOne() {
+      return { answers: { classification: { choice: "coder", probabilities: { micro: 0.2, coder: 0.45, reasoner: 0.2, general: 0.15 } }, complexity: { score: 1.2 } } };
+    }
+  };
+  const router = new IntelligentRouter({ laya, models: ["deepseek-r1:8b", "qwen2.5-coder:7b"] });
+  await router.init();
+  const d = await router.processRequest("something ambiguous");
+  assert.equal(d.tier, "reasoner");
+  assert.equal(d.modelName, "deepseek-r1:8b");
+  assert.equal(d.confidence, "45.0%"); // the engine's own confidence is reported as it was
 });
 
 test("empty prompt is rejected", async () => {

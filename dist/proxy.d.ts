@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import type { Express, Request } from "express";
 import { type TierKey } from "./config/registry.js";
 import type { IntelligentRouter } from "./services/router.js";
 import { type ConversationMemory } from "./services/memory.js";
@@ -48,3 +48,5 @@ export declare function fitToClaudeModel(body: any, model: string): any;
 export declare function estimateTokens(body: unknown): number;
 /** Text of the last user message. Handles plain strings and content-part arrays (OpenAI and Anthropic). */
 export declare function lastUserText(messages: any[]): string;
+/** A stable id for "this tool on this machine". The key is hashed, so it never shows in logs, headers or stores. */
+export declare function clientSession(req: Pick<Request, "ip" | "headers">): string;

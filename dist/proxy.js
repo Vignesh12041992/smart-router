@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { Readable } from "stream";
 import { DEFAULT_ANTHROPIC_URL, DEFAULT_OPENROUTER_URL, claudeModels, openRouterModels, normalizeUrl } from "./config/registry.js";
 import { memoryFromEnv, historyMessages, replyText } from "./services/memory.js";
@@ -18,9 +19,11 @@ export function mountProxy(app, router, opts = {}) {
     const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
     /**
      * One conversation = one session. Clients can pin it with the X-Smart-Router-Session header.
-     * Claude Code sends a per-conversation id in metadata.user_id. Otherwise each client address is one session.
+     * Claude Code sends a per-conversation id in metadata.user_id. Otherwise the session is one tool on one
+     * machine: address + login + tool name, so a script and an editor on localhost no longer share memory.
+     * (Two windows of the same tool still do. Send X-Smart-Router-Session to separate them.)
      */
-    const sessionOf = (req, body) => String(req.headers["x-smart-router-session"] ?? body.metadata?.user_id ?? body.user ?? `client:${req.ip}`);
+    const sessionOf = (req, body) => String(req.headers["x-smart-router-session"] ?? body.metadata?.user_id ?? body.user ?? clientSession(req));
     /**
      * Hands a request that carries no history of its own the earlier turns of its session, as real
      * user/assistant messages, so whichever model answers now continues the same conversation.
@@ -117,11 +120,18 @@ export function mountProxy(app, router, opts = {}) {
         await forward(res, "anthropic", `${anthropicUrl}/${path}${queryString(req)}`, headers, fitted, path === "messages" ? saveTurn(session, prompt, tier, model, claudeSummarizer(headers)) : undefined);
     };
     const forward = async (res, format, url, headers, body, onReply) => {
+        // If the client goes away (Ctrl+C, closed editor), stop the upstream request too. Otherwise the
+        // model keeps generating, and you keep paying for, an answer nobody will read.
+        const abort = new AbortController();
+        res.on("close", () => { if (!res.writableFinished)
+            abort.abort(); });
         let upstreamRes;
         try {
-            upstreamRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+            upstreamRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
         }
         catch (err) {
+            if (abort.signal.aborted)
+                return; // the client left; nobody to tell
             return sendError(res, format, 502, `Could not reach ${new URL(url).host}: ${err.message}`);
         }
         res.status(upstreamRes.status);
@@ -129,6 +139,7 @@ export function mountProxy(app, router, opts = {}) {
         if (!upstreamRes.body)
             return res.end();
         const stream = Readable.fromWeb(upstreamRes.body);
+        stream.on("error", () => res.end()); // aborted, or the upstream dropped: just stop (also avoids an unhandled error)
         stream.pipe(res);
         if (onReply && upstreamRes.ok) {
             const decoder = new TextDecoder();
@@ -270,6 +281,13 @@ export function lastUserText(messages) {
         }
     }
     return "";
+}
+/** A stable id for "this tool on this machine". The key is hashed, so it never shows in logs, headers or stores. */
+export function clientSession(req) {
+    const auth = String(req.headers.authorization ?? req.headers["x-api-key"] ?? "");
+    const agent = String(req.headers["user-agent"] ?? "");
+    const id = createHash("sha256").update(`${req.ip}\n${auth}\n${agent}`).digest("hex").slice(0, 16);
+    return `client:${id}`;
 }
 function queryString(req) {
     const i = req.originalUrl.indexOf("?");
