@@ -107,6 +107,21 @@ test("escalateTier: low confidence moves up one tier, but only when confidence i
   assert.equal(escalateTier("coder", 1.4, 0.6, true), "coder");       // 0.6 is the line; below it escalates
 });
 
+test("escalateTier accepts custom limits, and Infinity switches a rule off", () => {
+  const off = { microToGeneral: Infinity, toReasoner: Infinity, lowConfidence: -Infinity };
+  assert.equal(escalateTier("micro", 2.9, 0.1, true, off), "micro");
+  assert.equal(escalateTier("micro", 0.3, 0.7, true, { ...off, lowConfidence: 0.8 }), "general");
+  assert.equal(escalateTier("coder", 1.5, 0.9, true, { ...off, toReasoner: 1.4 }), "reasoner");
+});
+
+test("classify() returns the raw engine pick, before escalation", async () => {
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const raw = await router.classify("thanks! " + "please look at the following notes and tell me what you think ".repeat(12));
+  assert.equal(raw.tier, "micro");                         // the pick as the engine made it
+  assert.equal((await router.processRequest("thanks! " + "please look at the following notes and tell me what you think ".repeat(12))).tier, "general"); // after escalation
+});
+
 test("keyword engine: signal is false only when no hint word matched", () => {
   assert.equal(classifyWithKeywords("hello there").signal, true);
   assert.equal(classifyWithKeywords("what is the capital of france").signal, false);

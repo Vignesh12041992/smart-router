@@ -5,7 +5,7 @@ import { importLaya } from "./laya.js";
 import { existsSync } from "fs";
 import path from "path";
 const COMPLEXITY_LEVELS = ["conversational", "scripts", "architecture", "deep multi-step reasoning"];
-/** Complexity runs 0 to 3. Confidence runs 0 to 1. */
+/** Complexity runs 0 to 3. Confidence runs 0 to 1. Use Infinity (or -Infinity for confidence) to switch a rule off. */
 export const ESCALATION = {
     /** A "chit-chat" pick this complex (long, or has a code block) is not chit-chat: move to general. */
     microToGeneral: 1.0,
@@ -21,13 +21,13 @@ const NEXT_TIER = { micro: "general", general: "reasoner", coder: "reasoner", re
  * most, so doubt resolves upward. `trusted` says whether `conf` means something: always true for Laya,
  * and for keywords only when at least one hint word matched (no match is "no idea", not "unsure").
  */
-export function escalateTier(tier, score, conf, trusted) {
+export function escalateTier(tier, score, conf, trusted, limits = ESCALATION) {
     let out = tier;
-    if (trusted && conf < ESCALATION.lowConfidence)
+    if (trusted && conf < limits.lowConfidence)
         out = NEXT_TIER[out];
-    if (out === "micro" && score >= ESCALATION.microToGeneral)
+    if (out === "micro" && score >= limits.microToGeneral)
         out = "general";
-    if (out !== "reasoner" && score >= ESCALATION.toReasoner)
+    if (out !== "reasoner" && score >= limits.toReasoner)
         out = "reasoner";
     return out;
 }
@@ -97,7 +97,7 @@ export class IntelligentRouter {
         const cached = this.cache.get(prompt);
         if (cached)
             return { ...cached, cached: true };
-        const picked = this.laya ? await this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
+        const picked = await this.classify(prompt);
         const { score, conf } = picked;
         const tier = this.escalate ? escalateTier(picked.tier, score, conf, picked.signal) : picked.tier;
         const decision = {
@@ -109,6 +109,13 @@ export class IntelligentRouter {
         };
         this.cache.set(prompt, decision);
         return { ...decision, cached: false };
+    }
+    /**
+     * The engine's raw answer before escalation or caching: tier, complexity score (0 to 3), confidence (0 to 1),
+     * and whether that confidence is meaningful. The eval runner saves these so thresholds can be tuned offline.
+     */
+    async classify(prompt) {
+        return this.laya ? this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
     }
     async close() {
         await this.laya?.close?.();
