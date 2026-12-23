@@ -46,6 +46,7 @@ Claude Code / Copilot / Devin / your app
 - [Engines and the Laya model](#engines-and-the-laya-model)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+  - [Checking routing quality](#checking-routing-quality)
 
 ## Quick start with Claude Code
 
@@ -122,6 +123,9 @@ Details that keep routing correct:
 - **Doubt moves a prompt up, not down.** A "chit-chat" pick that is long or has a code block goes to
   `general`. A very complex prompt goes to `reasoner`. A pick the engine is unsure of (below 60%
   confidence) moves up one tier. Set `SMART_ROUTER_ESCALATE=off` to route on keywords alone.
+- **Ties go to the stronger tier.** If the keyword engine finds equal evidence for two tiers, the
+  more capable one wins. Greeting words ("thanks", "hi") only count when nothing else matched, so
+  "thanks, now debug the error" is a coding task.
 - **Claude Code's own background calls** (Haiku for titles and summaries) are left alone.
 - **Requests are adjusted to fit Haiku.** Claude Code shapes each request for the model you chose.
   When Smart Router sends it to Haiku instead, it caps output at 64K tokens and leaves out
@@ -346,6 +350,9 @@ Every routed response carries headers that show what happened:
 | `X-Smart-Router-Model` | Model the request was sent to |
 | `X-Smart-Router-Session` | Conversation the request belongs to |
 | `X-Smart-Router-Memory` | Earlier turns added, e.g. `2+summary` |
+| `X-Smart-Router-Complexity`, `X-Smart-Router-Confidence` | The engine's score and confidence for the prompt (OpenAI-format routes) |
+| `X-Smart-Router-Forced` | Tier you forced with [`X-Smart-Router-Force`](#overrides-fallback-and-rate-limits) |
+| `X-Smart-Router-Fallback` | Set when the first model was rate limited or down and the request was retried, e.g. `claude-opus-5-5 -> claude-sonnet-5-5 (529)` |
 
 ```sh
 curl -X POST http://localhost:3000/api/route \
@@ -366,7 +373,7 @@ console.log(decision.tier, decision.modelName);   // "coder" "qwen2.5-coder:7b"
 
 Also exported: `startServer`, `createApp`, `mountProxy`, `classifyWithKeywords`, `ROUTING_TIERS`,
 `claudeModels`, `openRouterModels`, `fitToClaudeModel`, `estimateTokens`, `lastUserText`,
-`ConversationMemory`, `LocalStore`, `OmniRouteStore`, `memoryFromEnv`, `listOllamaModels`,
+`escalateTier`, `ESCALATION`, `ConversationMemory`, `LocalStore`, `OmniRouteStore`, `memoryFromEnv`, `listOllamaModels`,
 `streamOllama`.
 
 ## Engines and the Laya model
@@ -377,7 +384,7 @@ Also exported: `startServer`, `createApp`, `mountProxy`, `classifyWithKeywords`,
 | `keyword` | Fast word matching. Offline. No download. |
 | `laya` | [Laya](https://huggingface.co/convaiinnovations/laya), a small AI decision model |
 
-Laya is never downloaded on install. Run `smart-router download` once to get it (~2 GB). It is
+Laya is never downloaded on install. Run `smart-router download` once to get it (about 1.7 GB). It is
 stored once per computer in `~/.cache/receptron-laya`, needs about 2.5 GB of free RAM, and every
 install reuses it.
 
@@ -404,7 +411,16 @@ Start with `smart-router doctor`.
 npm install
 npm test        # build + run all tests
 npm run dev     # rebuild on save
+npm run eval    # score the router on 120 labelled prompts (see below)
 ```
+
+### Checking routing quality
+
+`npm run eval` runs labelled prompts through the router and reports how many land on the right
+tier, how many are sent too low (quality risk) or too high (wasted money), and the cost against
+sending everything to Opus. 20 of the prompts are a held-out set (`--set holdout`) for spotting
+over-tuning. `--engine laya --sweep` also tries different escalation thresholds. Details are in
+[evals/README.md](evals/README.md).
 
 `dist/` is committed so installs from GitHub work; run `npm run build` before you commit. See
 [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).

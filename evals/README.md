@@ -4,9 +4,11 @@ Measures whether prompts reach the right model, and what that costs.
 
 ```
 npm run eval                                   # keyword engine, needs no download
-npm run eval -- --engine laya                  # Laya engine (run `smart-router download` first)
+npm run eval -- --engine laya                  # Laya engine (run `smart-router download` first; see LAYA.md)
 npm run eval -- --from evals/results/raw-laya.json --sweep --misses
 ```
+
+First time with Laya? Follow [LAYA.md](LAYA.md).
 
 Each run saves the engine's raw answers (tier, complexity score, confidence) to `evals/results/raw-<engine>.json`.
 `--from` re-scores those saved answers, so tuning thresholds with `--sweep` needs no model and takes a second.
