@@ -26,7 +26,7 @@ test("pricing covers every model a scenario uses", () => {
 
 test("eval runner produces a report with the keyword engine and a sweep", () => {
   const out = execFileSync(process.execPath, ["evals/run.mjs", "--sweep"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  assert.match(out, /# Routing eval: keyword engine, \d+ prompts/);
+  assert.match(out, /# Routing eval: keyword engine, set: all, \d+ prompts/);
   assert.match(out, /No escalation \(raw engine pick\)/);
   assert.match(out, /Threshold sweep/);
   assert.match(out, /\(includes current\)/);

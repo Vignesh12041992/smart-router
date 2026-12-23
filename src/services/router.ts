@@ -60,6 +60,9 @@ export const ESCALATION: EscalationLimits = {
   lowConfidence: 0.6
 };
 
+/** Ability order, used to break keyword ties toward the stronger tier. */
+const TIER_RANK: Record<TierKey, number> = { micro: 0, general: 1, coder: 2, reasoner: 3 };
+
 /** One step up in cost and ability. */
 const NEXT_TIER: Record<TierKey, TierKey> = { micro: "general", general: "reasoner", coder: "reasoner", reasoner: "reasoner" };
 
@@ -211,15 +214,20 @@ export class IntelligentRouter {
  * `signal` is false when no hint word matched, so the confidence is a guess and should not trigger escalation.
  */
 export function classifyWithKeywords(prompt: string): { tier: TierKey; score: number; conf: number; signal: boolean } {
-  const text = ` ${prompt.toLowerCase().replace(/[^a-z0-9+#.\s]/g, " ").replace(/\s+/g, " ")} `;
+  const text = ` ${prompt.toLowerCase().replace(/[^a-z0-9+#.\s]/g, " ").replace(/\.(?=\s|$)/g, " ").replace(/\s+/g, " ")} `;
   const counts = ROUTING_TIERS.map(t => ({
     key: t.key,
     hits: t.hintWords.filter(w => text.includes(` ${w} `) || text.includes(` ${w}s `)).length
   }));
 
   const words = prompt.trim().split(/\s+/).length;
-  const total = counts.reduce((sum, c) => sum + c.hits, 0);
-  let best = counts.reduce((a, b) => (b.hits > a.hits ? b : a));
+  // Greeting words ("thanks", "hi") often sit in front of a real request, so they only count when nothing else matched.
+  const real = counts.filter(c => c.key !== "micro");
+  const realTotal = real.reduce((sum, c) => sum + c.hits, 0);
+  const pool = realTotal > 0 ? real : counts;
+  const total = realTotal > 0 ? realTotal : counts.reduce((sum, c) => sum + c.hits, 0);
+  // Ties go to the more capable tier: a wrong cheap pick costs more than a wrong expensive one.
+  let best = pool.reduce((a, b) => (b.hits > a.hits || (b.hits === a.hits && TIER_RANK[b.key] > TIER_RANK[a.key]) ? b : a));
   if (best.hits === 0) best = { key: words <= 6 ? "micro" : "general", hits: 0 };
 
   const conf = total === 0 ? 0.5 : 0.5 + 0.5 * (best.hits / total);

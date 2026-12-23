@@ -6,7 +6,7 @@
 //   npm run eval -- --engine laya         Laya engine (needs `smart-router download`); saves raw scores
 //   npm run eval -- --from evals/results/raw-laya.json --sweep    re-score saved raw scores, no model needed
 //
-// Options: --engine keyword|laya  --from <raw.json>  --sweep  --misses  --context-tokens N  --json
+// Options: --engine keyword|laya  --set original|holdout|all  --from <raw.json>  --sweep  --misses  --context-tokens N  --json
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,10 @@ const args = process.argv.slice(2);
 const flag = n => args.includes(`--${n}`);
 const opt = (n, d) => { const i = args.indexOf(`--${n}`); return i >= 0 ? args[i + 1] : d; };
 
-const prompts = JSON.parse(readFileSync(path.join(here, "prompts.json"), "utf8"));
+const allPrompts = JSON.parse(readFileSync(path.join(here, "prompts.json"), "utf8"));
+// --set original|holdout|all. Holdout prompts were written before the keyword lists were tuned, to catch over-fitting.
+const setName = opt("set", "all");
+const prompts = allPrompts.filter(p => setName === "all" || (p.set ?? "original") === setName);
 const pricing = JSON.parse(readFileSync(path.join(here, "pricing.json"), "utf8"));
 const contextTokens = Number(opt("context-tokens", pricing.contextTokens));
 const TIERS = ["micro", "general", "coder", "reasoner"];
@@ -28,7 +31,7 @@ async function collectRaw(engine) {
   await router.init();
   if (engine === "laya" && router.activeEngine !== "laya") throw new Error("Laya did not load. Run: smart-router download");
   const rows = [];
-  for (const p of prompts) rows.push({ id: p.id, ...(await router.classify(p.prompt)) });
+  for (const p of allPrompts) rows.push({ id: p.id, ...(await router.classify(p.prompt)) });
   await router.close();
   return { engine, createdAt: new Date().toISOString(), rows };
 }
@@ -86,7 +89,7 @@ const policies = [
 const scenarioName = Object.keys(scenarios)[0];
 const out = { engine: raw.engine, prompts: N, contextTokens, policies: [] };
 
-console.log(`# Routing eval: ${raw.engine} engine, ${N} prompts (${TIERS.map(t => `${prompts.filter(p => p.expected === t).length} ${t}`).join(", ")})\n`);
+console.log(`# Routing eval: ${raw.engine} engine, set: ${setName}, ${N} prompts (${TIERS.map(t => `${prompts.filter(p => p.expected === t).length} ${t}`).join(", ")})\n`);
 console.log(`Prices: ${scenarioName}. Input per prompt = prompt + ${contextTokens} context tokens; output length set by the labelled tier (${JSON.stringify(pricing.outputTokens)}).`);
 console.log(`"UNDER" = routed to a cheaper model than the label needs (quality risk). "over" = pricier than needed (wasted money). coder and general share Sonnet, so confusing them is free.\n`);
 console.log("| Policy | micro | general | coder | reasoner | exact tier | UNDER | over | cost | vs always-Opus |");

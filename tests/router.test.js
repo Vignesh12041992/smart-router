@@ -122,6 +122,26 @@ test("classify() returns the raw engine pick, before escalation", async () => {
   assert.equal((await router.processRequest("thanks! " + "please look at the following notes and tell me what you think ".repeat(12))).tier, "general"); // after escalation
 });
 
+test("keyword ties go to the more capable tier, and greeting words do not outvote a real task", () => {
+  assert.equal(classifyWithKeywords("thanks, now debug the error").tier, "coder");              // was micro
+  assert.equal(classifyWithKeywords("Write a thank-you note to my team").tier, "general");      // was micro
+  assert.equal(classifyWithKeywords("hey thanks, can you explain recursion").tier, "general");  // 2 greetings vs 1 task word
+  assert.equal(classifyWithKeywords("thanks, good morning").tier, "micro");                     // greetings alone are still micro
+  assert.equal(classifyWithKeywords("write a function to calculate the total").tier, "reasoner"); // 3-way tie: strongest wins
+});
+
+test("keyword engine matches a hint word at the end of a sentence", () => {
+  assert.equal(classifyWithKeywords("Is this result trustworthy? Explain the statistics.").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Fix the bug.").tier, "coder");
+});
+
+test("keyword engine: analysis words route to the reasoner, everyday ones do not", () => {
+  assert.equal(classifyWithKeywords("Find the root cause of these intermittent deadlocks under load").tier, "reasoner");
+  assert.equal(classifyWithKeywords("How do we make this consumer idempotent?").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Draft a LinkedIn post announcing that I was promoted to System Architect").tier, "general");
+  assert.equal(classifyWithKeywords("We hit a rollback during the release, please rewrite this email to the team").tier, "general");
+});
+
 test("keyword engine: signal is false only when no hint word matched", () => {
   assert.equal(classifyWithKeywords("hello there").signal, true);
   assert.equal(classifyWithKeywords("what is the capital of france").signal, false);
