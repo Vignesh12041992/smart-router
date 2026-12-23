@@ -42,6 +42,7 @@
     "build": "tsc && node -e \"require('fs').chmodSync('dist/cli.js', 0o755)\"",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
+    "eval": "npm run build && node evals/run.mjs",
     "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "start": "npm run build && node dist/cli.js serve",
     "test": "npm run build && node --test",

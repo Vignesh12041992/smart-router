@@ -32,21 +32,19 @@ export interface LayaLike {
     systemOne(state: unknown, questions: any): Promise<any>;
     close?(): Promise<void>;
 }
-/** Complexity runs 0 to 3. Confidence runs 0 to 1. */
-export declare const ESCALATION: {
-    /** A "chit-chat" pick this complex (long, or has a code block) is not chit-chat: move to general. */
+export interface EscalationLimits {
     microToGeneral: number;
-    /** This complex goes to the reasoner whatever the keywords said. */
     toReasoner: number;
-    /** Below this confidence, move up one tier. */
     lowConfidence: number;
-};
+}
+/** Complexity runs 0 to 3. Confidence runs 0 to 1. Use Infinity (or -Infinity for confidence) to switch a rule off. */
+export declare const ESCALATION: EscalationLimits;
 /**
  * Moves a pick up when it looks too easy for the prompt. Cheap models are where a wrong pick hurts
  * most, so doubt resolves upward. `trusted` says whether `conf` means something: always true for Laya,
  * and for keywords only when at least one hint word matched (no match is "no idea", not "unsure").
  */
-export declare function escalateTier(tier: TierKey, score: number, conf: number, trusted: boolean): TierKey;
+export declare function escalateTier(tier: TierKey, score: number, conf: number, trusted: boolean, limits?: EscalationLimits): TierKey;
 export declare class IntelligentRouter {
     private opts;
     readonly ollamaUrl: string;
@@ -62,6 +60,16 @@ export declare class IntelligentRouter {
     init(): Promise<void>;
     refreshModels(): Promise<void>;
     processRequest(prompt: string): Promise<RouteDecision>;
+    /**
+     * The engine's raw answer before escalation or caching: tier, complexity score (0 to 3), confidence (0 to 1),
+     * and whether that confidence is meaningful. The eval runner saves these so thresholds can be tuned offline.
+     */
+    classify(prompt: string): Promise<{
+        tier: TierKey;
+        score: number;
+        conf: number;
+        signal: boolean;
+    }>;
     close(): Promise<void>;
     private classifyWithLaya;
     /** Picks the best installed Ollama model for a tier. */
