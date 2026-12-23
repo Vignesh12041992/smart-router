@@ -5,7 +5,7 @@ import { importLaya } from "./laya.js";
 import { existsSync } from "fs";
 import path from "path";
 const COMPLEXITY_LEVELS = ["conversational", "scripts", "architecture", "deep multi-step reasoning"];
-/** Complexity runs 0 to 3. Confidence runs 0 to 1. */
+/** Complexity runs 0 to 3. Confidence runs 0 to 1. Use Infinity (or -Infinity for confidence) to switch a rule off. */
 export const ESCALATION = {
     /** A "chit-chat" pick this complex (long, or has a code block) is not chit-chat: move to general. */
     microToGeneral: 1.0,
@@ -14,6 +14,8 @@ export const ESCALATION = {
     /** Below this confidence, move up one tier. */
     lowConfidence: 0.6
 };
+/** Ability order, used to break keyword ties toward the stronger tier. */
+const TIER_RANK = { micro: 0, general: 1, coder: 2, reasoner: 3 };
 /** One step up in cost and ability. */
 const NEXT_TIER = { micro: "general", general: "reasoner", coder: "reasoner", reasoner: "reasoner" };
 /**
@@ -21,13 +23,13 @@ const NEXT_TIER = { micro: "general", general: "reasoner", coder: "reasoner", re
  * most, so doubt resolves upward. `trusted` says whether `conf` means something: always true for Laya,
  * and for keywords only when at least one hint word matched (no match is "no idea", not "unsure").
  */
-export function escalateTier(tier, score, conf, trusted) {
+export function escalateTier(tier, score, conf, trusted, limits = ESCALATION) {
     let out = tier;
-    if (trusted && conf < ESCALATION.lowConfidence)
+    if (trusted && conf < limits.lowConfidence)
         out = NEXT_TIER[out];
-    if (out === "micro" && score >= ESCALATION.microToGeneral)
+    if (out === "micro" && score >= limits.microToGeneral)
         out = "general";
-    if (out !== "reasoner" && score >= ESCALATION.toReasoner)
+    if (out !== "reasoner" && score >= limits.toReasoner)
         out = "reasoner";
     return out;
 }
@@ -97,7 +99,7 @@ export class IntelligentRouter {
         const cached = this.cache.get(prompt);
         if (cached)
             return { ...cached, cached: true };
-        const picked = this.laya ? await this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
+        const picked = await this.classify(prompt);
         const { score, conf } = picked;
         const tier = this.escalate ? escalateTier(picked.tier, score, conf, picked.signal) : picked.tier;
         const decision = {
@@ -109,6 +111,13 @@ export class IntelligentRouter {
         };
         this.cache.set(prompt, decision);
         return { ...decision, cached: false };
+    }
+    /**
+     * The engine's raw answer before escalation or caching: tier, complexity score (0 to 3), confidence (0 to 1),
+     * and whether that confidence is meaningful. The eval runner saves these so thresholds can be tuned offline.
+     */
+    async classify(prompt) {
+        return this.laya ? this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
     }
     async close() {
         await this.laya?.close?.();
@@ -145,14 +154,19 @@ export class IntelligentRouter {
  * `signal` is false when no hint word matched, so the confidence is a guess and should not trigger escalation.
  */
 export function classifyWithKeywords(prompt) {
-    const text = ` ${prompt.toLowerCase().replace(/[^a-z0-9+#.\s]/g, " ").replace(/\s+/g, " ")} `;
+    const text = ` ${prompt.toLowerCase().replace(/[^a-z0-9+#.\s]/g, " ").replace(/\.(?=\s|$)/g, " ").replace(/\s+/g, " ")} `;
     const counts = ROUTING_TIERS.map(t => ({
         key: t.key,
         hits: t.hintWords.filter(w => text.includes(` ${w} `) || text.includes(` ${w}s `)).length
     }));
     const words = prompt.trim().split(/\s+/).length;
-    const total = counts.reduce((sum, c) => sum + c.hits, 0);
-    let best = counts.reduce((a, b) => (b.hits > a.hits ? b : a));
+    // Greeting words ("thanks", "hi") often sit in front of a real request, so they only count when nothing else matched.
+    const real = counts.filter(c => c.key !== "micro");
+    const realTotal = real.reduce((sum, c) => sum + c.hits, 0);
+    const pool = realTotal > 0 ? real : counts;
+    const total = realTotal > 0 ? realTotal : counts.reduce((sum, c) => sum + c.hits, 0);
+    // Ties go to the more capable tier: a wrong cheap pick costs more than a wrong expensive one.
+    let best = pool.reduce((a, b) => (b.hits > a.hits || (b.hits === a.hits && TIER_RANK[b.key] > TIER_RANK[a.key]) ? b : a));
     if (best.hits === 0)
         best = { key: words <= 6 ? "micro" : "general", hits: 0 };
     const conf = total === 0 ? 0.5 : 0.5 + 0.5 * (best.hits / total);

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Routing: keyword ties now go to the more capable tier, and greeting words ("thanks", "hi") only count when nothing else matched. "thanks, now debug the error" is a coding task, not chit-chat.
+- Routing: new reasoner hint words for design, migration, deadlocks, idempotency, consistency, root cause, statistics and similar analysis vocabulary.
+- Fix: a hint word at the end of a sentence ("explain the statistics.") never matched, because the full stop stayed attached to it.
+- Eval: 20 held-out prompts (`"set": "holdout"`, run with `--set holdout`) that were written before tuning, to catch over-fitting.
+- Eval: `npm run eval` runs 100 labelled prompts through the router and reports tier spread, accuracy, under/over-routing and cost against an always-Opus baseline, with a threshold sweep (see `evals/README.md`). Works for the keyword engine and Laya.
+- API: `router.classify(prompt)` returns the raw engine pick before escalation, and `escalateTier` takes optional limits so thresholds can be tuned.
 - Routing: a pick now moves up a tier when the prompt looks harder than its keywords say. Long or code-heavy "chit-chat" goes from `micro` to `general`; very complex prompts go to `reasoner`; low confidence (below 60%, when the engine really saw something) moves up one tier. `SMART_ROUTER_ESCALATE=off` turns this off.
 - Routing: the keyword engine knows more architecture, security and web-development words, and pasted code blocks raise the complexity score.
 - Fix: tools with no session id no longer share one memory just because they run on the same computer. The fallback session is now address + login (hashed) + tool name.

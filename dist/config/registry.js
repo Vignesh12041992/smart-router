@@ -27,8 +27,12 @@ export const ROUTING_TIERS = [
         hintWords: [
             "prove", "proof", "math", "equation", "calculate", "logic", "puzzle", "reason", "step by step",
             "theorem", "probability", "derive", "optimize", "algorithm", "complexity",
-            "architecture", "system design", "tradeoff", "trade offs", "distributed", "concurrency",
-            "security", "vulnerability", "threat model"
+            "architecture", "system design", "tradeoff", "trade off", "trade offs", "distributed", "concurrency",
+            "security", "vulnerability", "threat model", "threat", "attack",
+            // Engineering judgement and analysis: words that signal "think it through" rather than "do it"
+            "design", "migration", "root cause", "failure mode", "deadlock", "race condition",
+            "idempotent", "idempotency", "exactly once", "consistency", "consensus", "invariant", "scalability",
+            "mitigation", "correctness", "statistics", "statistical", "hypothesis"
         ]
     },
     {

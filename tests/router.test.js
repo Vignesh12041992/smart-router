@@ -107,6 +107,41 @@ test("escalateTier: low confidence moves up one tier, but only when confidence i
   assert.equal(escalateTier("coder", 1.4, 0.6, true), "coder");       // 0.6 is the line; below it escalates
 });
 
+test("escalateTier accepts custom limits, and Infinity switches a rule off", () => {
+  const off = { microToGeneral: Infinity, toReasoner: Infinity, lowConfidence: -Infinity };
+  assert.equal(escalateTier("micro", 2.9, 0.1, true, off), "micro");
+  assert.equal(escalateTier("micro", 0.3, 0.7, true, { ...off, lowConfidence: 0.8 }), "general");
+  assert.equal(escalateTier("coder", 1.5, 0.9, true, { ...off, toReasoner: 1.4 }), "reasoner");
+});
+
+test("classify() returns the raw engine pick, before escalation", async () => {
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const raw = await router.classify("thanks! " + "please look at the following notes and tell me what you think ".repeat(12));
+  assert.equal(raw.tier, "micro");                         // the pick as the engine made it
+  assert.equal((await router.processRequest("thanks! " + "please look at the following notes and tell me what you think ".repeat(12))).tier, "general"); // after escalation
+});
+
+test("keyword ties go to the more capable tier, and greeting words do not outvote a real task", () => {
+  assert.equal(classifyWithKeywords("thanks, now debug the error").tier, "coder");              // was micro
+  assert.equal(classifyWithKeywords("Write a thank-you note to my team").tier, "general");      // was micro
+  assert.equal(classifyWithKeywords("hey thanks, can you explain recursion").tier, "general");  // 2 greetings vs 1 task word
+  assert.equal(classifyWithKeywords("thanks, good morning").tier, "micro");                     // greetings alone are still micro
+  assert.equal(classifyWithKeywords("write a function to calculate the total").tier, "reasoner"); // 3-way tie: strongest wins
+});
+
+test("keyword engine matches a hint word at the end of a sentence", () => {
+  assert.equal(classifyWithKeywords("Is this result trustworthy? Explain the statistics.").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Fix the bug.").tier, "coder");
+});
+
+test("keyword engine: analysis words route to the reasoner, everyday ones do not", () => {
+  assert.equal(classifyWithKeywords("Find the root cause of these intermittent deadlocks under load").tier, "reasoner");
+  assert.equal(classifyWithKeywords("How do we make this consumer idempotent?").tier, "reasoner");
+  assert.equal(classifyWithKeywords("Draft a LinkedIn post announcing that I was promoted to System Architect").tier, "general");
+  assert.equal(classifyWithKeywords("We hit a rollback during the release, please rewrite this email to the team").tier, "general");
+});
+
 test("keyword engine: signal is false only when no hint word matched", () => {
   assert.equal(classifyWithKeywords("hello there").signal, true);
   assert.equal(classifyWithKeywords("what is the capital of france").signal, false);
