@@ -31,6 +31,49 @@ export interface ProxyOptions {
    * Defaults to the built-in store (see memoryFromEnv). false turns it off.
    */
   memory?: ConversationMemory | false;
+  /**
+   * When a routed Opus (reasoner) request is rate limited or fails (429, 5xx) before any answer has started,
+   * retry once on the general model. Default on; SMART_ROUTER_FALLBACK=off turns it off.
+   */
+  fallback?: boolean;
+}
+
+/** One place a request can be sent: where, what, and which tier/model it stands for (for headers and memory). */
+interface Attempt {
+  url: string;
+  headers: Record<string, string>;
+  body: unknown;
+  tier: string;
+  model: string;
+}
+
+/** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
+const isRetryable = (status: number) => status === 429 || status >= 500;
+
+/**
+ * Upstream headers worth handing back to the client: they tell its own retry logic how long to wait and
+ * give support a request id. Anything else (length, encoding, cookies) belongs to the upstream connection.
+ */
+const PASS_THROUGH_HEADER = /^(retry-after|request-id|x-request-id|anthropic-ratelimit-.+|x-ratelimit-.+)$/i;
+
+const FORCE_VALUES: Record<string, TierKey> = {
+  micro: "micro", haiku: "micro",
+  general: "general", sonnet: "general",
+  coder: "coder",
+  reasoner: "reasoner", opus: "reasoner"
+};
+
+/**
+ * Reads the X-Smart-Router-Force header: a tier (micro, general, coder, reasoner) or a Claude family name
+ * (haiku, sonnet, opus). Empty or "auto" means route normally. Anything else is an error, so a typo is
+ * not silently ignored and the request quietly goes to the wrong model.
+ */
+export function parseForce(value: unknown): { tier?: TierKey; error?: string } {
+  const raw = String(Array.isArray(value) ? value[0] : value ?? "").trim().toLowerCase();
+  if (!raw || raw === "auto") return {};
+  const tier = FORCE_VALUES[raw];
+  if (tier) return { tier };
+  return { error: `X-Smart-Router-Force must be one of: auto, ${Object.keys(FORCE_VALUES).join(", ")}. Got "${raw.slice(0, 40)}".` };
 }
 
 /**
@@ -49,6 +92,15 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
   const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
   const claudeTiers = opts.claudeModels ?? claudeModels();
   const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
+  const fallbackOn = opts.fallback ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_FALLBACK ?? "");
+
+  /**
+   * Opus is the tier that is rate limited or overloaded most often, and Sonnet can usually still answer.
+   * Only a routed request falls back. A forced tier or an explicit model is the user's own choice, so the
+   * error is shown rather than quietly answered by a weaker model.
+   */
+  const fallbackFor = (tier: string, forced: boolean): TierKey | undefined =>
+    fallbackOn && !forced && tier === "reasoner" ? "general" : undefined;
 
   /**
    * One conversation = one session. Clients can pin it with the X-Smart-Router-Session header.
@@ -77,9 +129,10 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     return { ...body, messages: [...body.messages.slice(0, at), ...history, ...body.messages.slice(at)] };
   };
 
-  const saveTurn = (session: string, prompt: string, tier: string, model: string, summarize: Summarizer) =>
+  /** Remembers the turn under the tier and model that actually answered, which differs after a fallback. */
+  const saveTurn = (session: string, prompt: string, summarize: Summarizer) =>
     memory && prompt
-      ? (reply: string) => { if (reply) void memory.remember(session, { prompt, reply, tier, model }, summarize); }
+      ? (reply: string, used: Attempt) => { if (reply) void memory.remember(session, { prompt, reply, tier: used.tier, model: used.model }, summarize); }
       : undefined;
 
   /** Summaries are written by the micro-tier model, with the same key the request used. */
@@ -119,6 +172,8 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
    */
   const passthroughClaude = (path: string) => async (req: Request, res: Response) => {
     const body = req.body ?? {};
+    const force = parseForce(req.headers["x-smart-router-force"]);
+    if (force.error) return sendError(res, "anthropic", 400, force.error);
     const requested = String(body.model ?? "");
     let model = requested;
     let tier = "manual";
@@ -126,17 +181,21 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     // Claude Code uses Haiku for small background jobs (titles, summaries). Leave those alone.
     if (!/haiku/i.test(requested) && Array.isArray(body.messages)) {
       prompt = lastUserText(body.messages);
-      if (prompt) {
+      if (force.tier) {
+        tier = force.tier;
+        model = claudeTiers[force.tier];
+        res.setHeader("X-Smart-Router-Forced", tier);
+      } else if (prompt) {
         const decision = await router.processRequest(prompt);
         model = claudeTiers[decision.tier];
         tier = decision.tier;
-        // Haiku has a 200K context window. A long conversation stays on the general model instead.
-        const size = /haiku/i.test(model) ? estimateTokens(body) : 0;
-        if (size > HAIKU_MAX_INPUT_TOKENS) {
-          console.error(`[smart-router] ~${size} tokens is too long for Haiku; using the general model`);
-          model = claudeTiers.general;
-          tier = "general";
-        }
+      }
+      // Haiku has a 200K context window. A long conversation stays on the general model instead.
+      const size = tier !== "manual" && /haiku/i.test(model) ? estimateTokens(body) : 0;
+      if (size > HAIKU_MAX_INPUT_TOKENS) {
+        console.error(`[smart-router] ~${size} tokens is too long for Haiku; using the general model`);
+        model = claudeTiers.general;
+        tier = "general";
       }
     }
     res.setHeader("X-Smart-Router-Tier", tier);
@@ -151,26 +210,51 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     const session = sessionOf(req, body);
     // Haiku background jobs (tier "manual" here) are not part of the conversation.
     const outBody = path === "messages" && tier !== "manual" ? await withMemory(res, body, session) : body;
-    const fitted = tier === "manual" ? { ...outBody, model } : fitToClaudeModel({ ...outBody, model }, model);
-    await forward(res, "anthropic", `${anthropicUrl}/${path}${queryString(req)}`, headers, fitted,
-      path === "messages" ? saveTurn(session, prompt, tier, model, claudeSummarizer(headers)) : undefined);
+    const url = `${anthropicUrl}/${path}${queryString(req)}`;
+    const attemptOn = (t: string, m: string): Attempt =>
+      ({ url, headers, tier: t, model: m, body: t === "manual" ? { ...outBody, model: m } : fitToClaudeModel({ ...outBody, model: m }, m) });
+    const attempts = [attemptOn(tier, model)];
+    const next = fallbackFor(tier, !!force.tier);
+    if (next && claudeTiers[next] !== model) attempts.push(attemptOn(next, claudeTiers[next]));
+    await forward(res, "anthropic", attempts,
+      path === "messages" ? saveTurn(session, prompt, claudeSummarizer(headers)) : undefined);
   };
 
-  const forward = async (res: Response, format: "openai" | "anthropic", url: string, headers: Record<string, string>, body: unknown, onReply?: (reply: string) => void) => {
+  /**
+   * Sends the request to the first attempt and, if that is rate limited or fails before any answer has
+   * started, to the next one. Once an answer is streaming it cannot be switched, so errors that arrive
+   * later in the stream are passed on as they are.
+   */
+  const forward = async (res: Response, format: "openai" | "anthropic", attempts: Attempt[], onReply?: (reply: string, used: Attempt) => void) => {
     // If the client goes away (Ctrl+C, closed editor), stop the upstream request too. Otherwise the
     // model keeps generating, and you keep paying for, an answer nobody will read.
     const abort = new AbortController();
     res.on("close", () => { if (!res.writableFinished) abort.abort(); });
 
-    let upstreamRes: globalThis.Response;
-    try {
-      upstreamRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
-    } catch (err: any) {
-      if (abort.signal.aborted) return; // the client left; nobody to tell
-      return sendError(res, format, 502, `Could not reach ${new URL(url).host}: ${err.message}`);
+    let used = attempts[0];
+    let upstreamRes!: globalThis.Response;
+    for (let i = 0; i < attempts.length; i++) {
+      used = attempts[i];
+      try {
+        upstreamRes = await fetch(used.url, { method: "POST", headers: used.headers, body: JSON.stringify(used.body), signal: abort.signal });
+      } catch (err: any) {
+        if (abort.signal.aborted) return; // the client left; nobody to tell
+        return sendError(res, format, 502, `Could not reach ${new URL(used.url).host}: ${err.message}`);
+      }
+      const following = attempts[i + 1];
+      if (!following || !isRetryable(upstreamRes.status)) break;
+      console.error(`[smart-router] ${used.model} answered ${upstreamRes.status}; retrying on ${following.model}`);
+      res.setHeader("X-Smart-Router-Fallback", `${used.model} -> ${following.model} (${upstreamRes.status})`);
+      await upstreamRes.body?.cancel().catch(() => {}); // free the connection; its body is not wanted
     }
+    if (used !== attempts[0]) {
+      res.setHeader("X-Smart-Router-Tier", used.tier);
+      res.setHeader("X-Smart-Router-Model", used.model);
+    }
+
     res.status(upstreamRes.status);
     res.setHeader("Content-Type", upstreamRes.headers.get("content-type") ?? "application/json");
+    upstreamRes.headers.forEach((value, name) => { if (PASS_THROUGH_HEADER.test(name)) res.setHeader(name, value); });
     if (!upstreamRes.body) return res.end();
     const stream = Readable.fromWeb(upstreamRes.body as any);
     stream.on("error", () => res.end()); // aborted, or the upstream dropped: just stop (also avoids an unhandled error)
@@ -179,12 +263,14 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
       const decoder = new TextDecoder();
       let raw = "";
       stream.on("data", chunk => { if (raw.length < 400_000) raw += decoder.decode(chunk, { stream: true }); });
-      stream.on("end", () => onReply(replyText(raw)));
+      stream.on("end", () => onReply(replyText(raw), used));
     }
   };
 
   const handle = (format: "openai" | "anthropic") => async (req: Request, res: Response) => {
     const body = req.body ?? {};
+    const force = parseForce(req.headers["x-smart-router-force"]);
+    if (force.error) return sendError(res, format, 400, force.error);
     const key = clientKey(req) ?? serverKey;
     if (!key) {
       return sendError(res, format, 401, "No OpenRouter API key. Set OPENROUTER_API_KEY, or send it as your tool's API key.");
@@ -196,7 +282,13 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     let model = String(body.model ?? "");
     let tier = "manual";
     const prompt = lastUserText(body.messages);
-    if (!model.includes("/") || model === "smart-router/auto") {
+    // An explicit model id is a stronger choice than the force header, so it is left as it is.
+    const routed = !model.includes("/") || model === "smart-router/auto";
+    if (routed && force.tier) {
+      tier = force.tier;
+      model = models[force.tier];
+      res.setHeader("X-Smart-Router-Forced", tier);
+    } else if (routed) {
       const decision = await router.processRequest(prompt || "hello");
       model = models[decision.tier];
       tier = decision.tier;
@@ -217,8 +309,11 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
 
     const session = sessionOf(req, body);
     const outBody = await withMemory(res, body, session);
-    await forward(res, format, `${upstream}/${format === "openai" ? "chat/completions" : "messages"}`, headers,
-      { ...outBody, model }, saveTurn(session, prompt, tier, model, openRouterSummarizer(key)));
+    const url = `${upstream}/${format === "openai" ? "chat/completions" : "messages"}`;
+    const attempts: Attempt[] = [{ url, headers, tier, model, body: { ...outBody, model } }];
+    const next = fallbackFor(tier, !!force.tier);
+    if (next && models[next] !== model) attempts.push({ url, headers, tier: next, model: models[next], body: { ...outBody, model: models[next] } });
+    await forward(res, format, attempts, saveTurn(session, prompt, openRouterSummarizer(key)));
   };
 
   app.post("/v1/chat/completions", wrap(handle("openai"), "openai"));

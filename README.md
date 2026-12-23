@@ -37,6 +37,7 @@ Claude Code / Copilot / Devin / your app
 - [Other tools (OpenAI format)](#other-tools-openai-format)
 - [Memory for one-message-at-a-time clients](#memory-for-one-message-at-a-time-clients)
 - [Local models with Ollama](#local-models-with-ollama)
+- [Overrides, fallback and rate limits](#overrides-fallback-and-rate-limits)
 - [Install](#install)
 - [Commands](#commands)
 - [Settings](#settings)
@@ -228,6 +229,14 @@ For local models, each tier looks for models named like this:
 If nothing matches, it uses your first model. Routing works even when Ollama is off; only `run`
 and the dashboard need it.
 
+## Overrides, fallback and rate limits
+
+**Force a tier.** Send `X-Smart-Router-Force: opus` (or `sonnet`, `haiku`, or a tier name: `reasoner`, `general`, `coder`, `micro`) to skip routing for that request. `auto` or an empty value routes normally; anything else is a 400. The reply carries `X-Smart-Router-Forced`. An explicit OpenRouter model id in the request wins over the header. In Claude Code, set it for a whole session with `ANTHROPIC_CUSTOM_HEADERS="X-Smart-Router-Force: opus"`.
+
+**Fallback.** If the router picked `reasoner` (Opus) and it answers 429 or 5xx, the same request is retried once on the general model (Sonnet). The reply carries `X-Smart-Router-Fallback: <from> -> <to> (<status>)`, and `X-Smart-Router-Tier`/`-Model` show what actually answered. This only happens before the answer starts streaming, never for forced requests or explicit models, and `SMART_ROUTER_FALLBACK=off` turns it off.
+
+**Rate-limit headers.** `retry-after`, `request-id` and the `anthropic-ratelimit-*` / `x-ratelimit-*` headers from the model are passed back, so clients can back off properly.
+
 ## Install
 
 You need [Node.js](https://nodejs.org) 20 or newer.
@@ -303,6 +312,7 @@ All settings are optional environment variables.
 | `OPENROUTER_API_KEY` | — | Key for OpenAI-format tools |
 | `SMART_ROUTER_<TIER>_MODEL` | `openrouter/free` | OpenRouter model per tier |
 | `SMART_ROUTER_ESCALATE` | on | `off` stops long, complex or unsure prompts moving up a tier |
+| `SMART_ROUTER_FALLBACK` | on | `off` stops retrying on the general model when the reasoner is rate limited or down |
 | `SMART_ROUTER_MEMORY` | on | `off` turns memory off |
 | `SMART_ROUTER_MEMORY_TOKENS` | `2000` | Most tokens of earlier context per request |
 | `OMNIROUTE_URL`, `OMNIROUTE_API_KEY` | — | Keep memory in an OmniRoute server |

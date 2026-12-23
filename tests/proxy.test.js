@@ -294,3 +294,114 @@ test("pasted images and thinking signatures do not make a short chat look too lo
     await close();
   }
 });
+
+/** A fake upstream whose answer depends on the model: `plan[model] = {status, headers}`. */
+async function setupFailing(plan, extra = {}) {
+  const calls = [];
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", c => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      calls.push(body.model);
+      const p = plan[body.model];
+      res.setHeader("Content-Type", "application/json");
+      if (p) { for (const [k, v] of Object.entries(p.headers ?? {})) res.setHeader(k, v); res.statusCode = p.status; return res.end(JSON.stringify({ error: { message: "busy" } })); }
+      res.end(JSON.stringify({ model: body.model, choices: [{ message: { role: "assistant", content: "ok" } }] }));
+    });
+  });
+  await new Promise(r => upstream.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${upstream.address().port}/api/v1`;
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const server = await startServer(router, 0, "127.0.0.1", {
+    upstreamUrl: url, apiKey: "sk-or-server", models: MODELS, claudeProvider: "anthropic",
+    anthropicUrl: url.replace("/api/v1", "/v1"), claudeModels: CLAUDE, ...extra
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const close = async () => { await new Promise(r => server.close(r)); await new Promise(r => upstream.close(r)); };
+  return { base, calls, close };
+}
+
+const HARD = "prove this theorem step by step with a rigorous proof";
+const KEY = { "x-api-key": "sk-ant-test" };
+const claudeMsg = (text, extra = {}) => ({ model: "claude-x", max_tokens: 50, messages: [{ role: "user", content: text }], ...extra });
+
+test("when Opus is overloaded (529), the request is retried on Sonnet", async () => {
+  const t = await setupFailing({ "c-opus": { status: 529 } });
+  const res = await post(`${t.base}/v1/messages`, claudeMsg(HARD), KEY);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-smart-router-tier"), "general");
+  assert.equal(res.headers.get("x-smart-router-model"), "c-sonnet");
+  assert.match(res.headers.get("x-smart-router-fallback"), /c-opus -> c-sonnet \(529\)/);
+  assert.deepEqual(t.calls, ["c-opus", "c-sonnet"]);
+  await t.close();
+});
+
+test("an OpenAI-format request falls back from the reasoner to the general model on a 503", async () => {
+  const t = await setupFailing({ "m/reasoner": { status: 503 } });
+  const res = await post(`${t.base}/v1/chat/completions`, { messages: [{ role: "user", content: HARD }] });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-smart-router-model"), "m/general");
+  assert.deepEqual(t.calls, ["m/reasoner", "m/general"]);
+  await t.close();
+});
+
+test("rate-limit headers from the upstream reach the client, and a 429 with no fallback is passed on", async () => {
+  const t = await setupFailing({ "c-sonnet": { status: 429, headers: { "retry-after": "7", "anthropic-ratelimit-requests-remaining": "0", "x-secret": "no" } } });
+  const res = await post(`${t.base}/v1/messages`, claudeMsg("hello there, write a short poem"), KEY);
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get("retry-after"), "7");
+  assert.equal(res.headers.get("anthropic-ratelimit-requests-remaining"), "0");
+  assert.equal(res.headers.get("x-secret"), null);
+  assert.equal(t.calls.length, 1);
+  await t.close();
+});
+
+test("an error that is not a rate limit or server error (400) is not retried", async () => {
+  const t = await setupFailing({ "c-opus": { status: 400 } });
+  const res = await post(`${t.base}/v1/messages`, claudeMsg(HARD), KEY);
+  assert.equal(res.status, 400);
+  assert.deepEqual(t.calls, ["c-opus"]);
+  await t.close();
+});
+
+test("fallback can be switched off", async () => {
+  const t = await setupFailing({ "c-opus": { status: 529 } }, { fallback: false });
+  const res = await post(`${t.base}/v1/messages`, claudeMsg(HARD), KEY);
+  assert.equal(res.status, 529);
+  assert.deepEqual(t.calls, ["c-opus"]);
+  await t.close();
+});
+
+test("X-Smart-Router-Force picks the tier, on both API formats", async () => {
+  const t = await setupFailing({});
+  let res = await post(`${t.base}/v1/messages`, claudeMsg("hi"), { ...KEY, "X-Smart-Router-Force": "opus" });
+  assert.equal(res.headers.get("x-smart-router-model"), "c-opus");
+  assert.equal(res.headers.get("x-smart-router-forced"), "reasoner");
+  res = await post(`${t.base}/v1/messages`, claudeMsg(HARD), { ...KEY, "X-Smart-Router-Force": "haiku" });
+  assert.equal(res.headers.get("x-smart-router-model"), "c-haiku");
+  res = await post(`${t.base}/v1/chat/completions`, { messages: [{ role: "user", content: "hi" }] }, { "X-Smart-Router-Force": "reasoner" });
+  assert.equal(res.headers.get("x-smart-router-model"), "m/reasoner");
+  res = await post(`${t.base}/v1/chat/completions`, { messages: [{ role: "user", content: "hi" }] }, { "X-Smart-Router-Force": "auto" });
+  assert.equal(res.headers.get("x-smart-router-forced"), null);
+  assert.equal(res.headers.get("x-smart-router-model"), "m/micro");
+  await t.close();
+});
+
+test("an unknown force value is a 400 that lists the valid ones", async () => {
+  const t = await setupFailing({});
+  const res = await post(`${t.base}/v1/messages`, claudeMsg("hi"), { ...KEY, "X-Smart-Router-Force": "gpt9" });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /must be one of/);
+  assert.equal(t.calls.length, 0);
+  await t.close();
+});
+
+test("a forced request never falls back", async () => {
+  const t = await setupFailing({ "c-opus": { status: 529 } });
+  const res = await post(`${t.base}/v1/messages`, claudeMsg("hi"), { ...KEY, "X-Smart-Router-Force": "opus" });
+  assert.equal(res.status, 529);
+  assert.deepEqual(t.calls, ["c-opus"]);
+  await t.close();
+});

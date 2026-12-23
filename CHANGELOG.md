@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fallback: if the router picked Opus and it answers 429 or 5xx before streaming starts, the request is retried on Sonnet (`X-Smart-Router-Fallback` shows it). `SMART_ROUTER_FALLBACK=off` turns it off.
+- Override: `X-Smart-Router-Force: opus|sonnet|haiku|<tier>|auto` forces a tier for one request. Unknown values are a 400.
+- Rate limits: `retry-after`, `request-id` and `anthropic-ratelimit-*` / `x-ratelimit-*` headers from the model are passed back to the client.
 - Routing: keyword ties now go to the more capable tier, and greeting words ("thanks", "hi") only count when nothing else matched. "thanks, now debug the error" is a coding task, not chit-chat.
 - Routing: new reasoner hint words for design, migration, deadlocks, idempotency, consistency, root cause, statistics and similar analysis vocabulary.
 - Fix: a hint word at the end of a sentence ("explain the statistics.") never matched, because the full stop stayed attached to it.

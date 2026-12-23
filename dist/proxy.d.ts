@@ -25,7 +25,21 @@ export interface ProxyOptions {
      * Defaults to the built-in store (see memoryFromEnv). false turns it off.
      */
     memory?: ConversationMemory | false;
+    /**
+     * When a routed Opus (reasoner) request is rate limited or fails (429, 5xx) before any answer has started,
+     * retry once on the general model. Default on; SMART_ROUTER_FALLBACK=off turns it off.
+     */
+    fallback?: boolean;
 }
+/**
+ * Reads the X-Smart-Router-Force header: a tier (micro, general, coder, reasoner) or a Claude family name
+ * (haiku, sonnet, opus). Empty or "auto" means route normally. Anything else is an error, so a typo is
+ * not silently ignored and the request quietly goes to the wrong model.
+ */
+export declare function parseForce(value: unknown): {
+    tier?: TierKey;
+    error?: string;
+};
 /**
  * Adds the endpoints coding tools talk to:
  *   POST /v1/chat/completions  OpenAI format  (Copilot, Devin, Cursor, Continue, Aider, ...)
