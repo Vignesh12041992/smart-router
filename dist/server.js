@@ -27,6 +27,10 @@ export function createApp(router, proxy = {}) {
         const session = String(req.query.session ?? "dashboard");
         res.setHeader("Content-Type", "text/event-stream");
         res.setHeader("Cache-Control", "no-cache");
+        // Tab closed or stream cancelled: stop Ollama too, so it frees the GPU instead of finishing an unread answer.
+        const abort = new AbortController();
+        res.on("close", () => { if (!res.writableFinished)
+            abort.abort(); });
         try {
             // Ollama's /api/generate takes one prompt, so earlier turns (possibly answered by another model) go in as text.
             const history = memory ? historyText(await memory.recall(session)) : "";
@@ -37,7 +41,7 @@ export function createApp(router, proxy = {}) {
             await streamOllama(router.ollamaUrl, String(model), full, token => {
                 reply += token;
                 res.write(`data: ${JSON.stringify({ token })}\n\n`);
-            });
+            }, abort.signal);
             // Summaries of long dashboard chats are written locally by the same Ollama model.
             const summarize = async (system, user) => {
                 let out = "";
@@ -48,6 +52,8 @@ export function createApp(router, proxy = {}) {
                 void memory.remember(session, { prompt: String(prompt), reply, tier: String(tier ?? "ollama"), model: String(model) }, summarize);
         }
         catch (err) {
+            if (abort.signal.aborted)
+                return; // the client left; an unfinished answer is not saved
             res.write(`data: ${JSON.stringify({ error: `Could not reach Ollama at ${router.ollamaUrl}: ${err.message}` })}\n\n`);
         }
         res.write("data: [DONE]\n\n");

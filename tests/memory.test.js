@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { IntelligentRouter, startServer, ConversationMemory, LocalStore, OmniRouteStore, memoryFromEnv } from "../dist/index.js";
+import { IntelligentRouter, startServer, ConversationMemory, LocalStore, OmniRouteStore, memoryFromEnv, clientSession } from "../dist/index.js";
 
 const MODELS = { micro: "m/micro", coder: "m/coder", reasoner: "m/reasoner", general: "m/general" };
 
@@ -45,7 +45,7 @@ async function setup(proxy = {}, summaryReply = "SUMMARY") {
     body: JSON.stringify({ model: "smart-router/auto", messages: typeof messages === "string" ? [{ role: "user", content: messages }] : messages })
   });
   const close = async () => { await new Promise(r => app.close(r)); await upstream.close(); };
-  return { sent, summaries, ask, close };
+  return { sent, summaries, ask, base, close };
 }
 
 const settle = () => new Promise(r => setTimeout(r, 50)); // memory is saved after the response ends
@@ -68,6 +68,38 @@ test("built-in memory: a model switch mid-conversation keeps the context, with n
   } finally {
     await close();
   }
+});
+
+test("without a session header, different tools on one machine get separate memory", async () => {
+  const { sent, base, close } = await setup();
+  const askAs = async (agent, content) => {
+    const res = await fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": agent },
+      body: JSON.stringify({ model: "smart-router/auto", messages: [{ role: "user", content }] })
+    });
+    await res.text();
+    await settle();
+  };
+  try {
+    await askAs("tool-a", "write a python function to reverse a linked list");
+    await askAs("tool-b", "explain recursion simply and write an essay"); // another tool, same address
+    assert.equal(sent[1].messages.length, 1);                              // tool-b gets none of tool-a's chat
+    await askAs("tool-a", "and write one more summary please");
+    assert.equal(sent[2].messages.length, 3);                              // tool-a still gets its own
+  } finally {
+    await close();
+  }
+});
+
+test("clientSession hashes the key and tells tools apart", () => {
+  const req = (ua, key) => ({ ip: "127.0.0.1", headers: { "user-agent": ua, authorization: key } });
+  const a = clientSession(req("tool-a", "Bearer sk-or-secret"));
+  assert.match(a, /^client:[0-9a-f]{16}$/);
+  assert.ok(!a.includes("secret"));
+  assert.equal(a, clientSession(req("tool-a", "Bearer sk-or-secret")));
+  assert.notEqual(a, clientSession(req("tool-b", "Bearer sk-or-secret")));
+  assert.notEqual(a, clientSession(req("tool-a", "Bearer sk-or-other")));
 });
 
 test("system messages stay first and sessions do not mix", async () => {

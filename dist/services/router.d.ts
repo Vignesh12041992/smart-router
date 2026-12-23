@@ -15,6 +15,11 @@ export interface RouteDecision {
 }
 export interface RouterOptions {
     engine?: Engine;
+    /**
+     * Move prompts up a tier when they look harder than their keywords suggest (long, code-heavy, or
+     * the engine is unsure). Default on. SMART_ROUTER_ESCALATE=off turns it off.
+     */
+    escalate?: boolean;
     ollamaUrl?: string;
     /** Skip asking Ollama for installed models (useful for tests). */
     models?: string[];
@@ -27,10 +32,26 @@ export interface LayaLike {
     systemOne(state: unknown, questions: any): Promise<any>;
     close?(): Promise<void>;
 }
+/** Complexity runs 0 to 3. Confidence runs 0 to 1. */
+export declare const ESCALATION: {
+    /** A "chit-chat" pick this complex (long, or has a code block) is not chit-chat: move to general. */
+    microToGeneral: number;
+    /** This complex goes to the reasoner whatever the keywords said. */
+    toReasoner: number;
+    /** Below this confidence, move up one tier. */
+    lowConfidence: number;
+};
+/**
+ * Moves a pick up when it looks too easy for the prompt. Cheap models are where a wrong pick hurts
+ * most, so doubt resolves upward. `trusted` says whether `conf` means something: always true for Laya,
+ * and for keywords only when at least one hint word matched (no match is "no idea", not "unsure").
+ */
+export declare function escalateTier(tier: TierKey, score: number, conf: number, trusted: boolean): TierKey;
 export declare class IntelligentRouter {
     private opts;
     readonly ollamaUrl: string;
     private engine;
+    private escalate;
     private laya?;
     private cache;
     private log;
@@ -46,11 +67,15 @@ export declare class IntelligentRouter {
     /** Picks the best installed Ollama model for a tier. */
     matchModel(tierKey: TierKey): string;
 }
-/** Offline router: counts hint words per tier and estimates complexity from length and keywords. */
+/**
+ * Offline router: counts hint words per tier and estimates complexity from length, code blocks and keywords.
+ * `signal` is false when no hint word matched, so the confidence is a guess and should not trigger escalation.
+ */
 export declare function classifyWithKeywords(prompt: string): {
     tier: TierKey;
     score: number;
     conf: number;
+    signal: boolean;
 };
 /** True when every file of the Laya bundle is already in the local cache. */
 export declare function isLayaDownloaded(laya: {

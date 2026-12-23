@@ -23,6 +23,11 @@ export interface RouteDecision {
 
 export interface RouterOptions {
   engine?: Engine;
+  /**
+   * Move prompts up a tier when they look harder than their keywords suggest (long, code-heavy, or
+   * the engine is unsure). Default on. SMART_ROUTER_ESCALATE=off turns it off.
+   */
+  escalate?: boolean;
   ollamaUrl?: string;
   /** Skip asking Ollama for installed models (useful for tests). */
   models?: string[];
@@ -39,9 +44,36 @@ export interface LayaLike {
 
 const COMPLEXITY_LEVELS = ["conversational", "scripts", "architecture", "deep multi-step reasoning"];
 
+/** Complexity runs 0 to 3. Confidence runs 0 to 1. */
+export const ESCALATION = {
+  /** A "chit-chat" pick this complex (long, or has a code block) is not chit-chat: move to general. */
+  microToGeneral: 1.0,
+  /** This complex goes to the reasoner whatever the keywords said. */
+  toReasoner: 2.4,
+  /** Below this confidence, move up one tier. */
+  lowConfidence: 0.6
+};
+
+/** One step up in cost and ability. */
+const NEXT_TIER: Record<TierKey, TierKey> = { micro: "general", general: "reasoner", coder: "reasoner", reasoner: "reasoner" };
+
+/**
+ * Moves a pick up when it looks too easy for the prompt. Cheap models are where a wrong pick hurts
+ * most, so doubt resolves upward. `trusted` says whether `conf` means something: always true for Laya,
+ * and for keywords only when at least one hint word matched (no match is "no idea", not "unsure").
+ */
+export function escalateTier(tier: TierKey, score: number, conf: number, trusted: boolean): TierKey {
+  let out = tier;
+  if (trusted && conf < ESCALATION.lowConfidence) out = NEXT_TIER[out];
+  if (out === "micro" && score >= ESCALATION.microToGeneral) out = "general";
+  if (out !== "reasoner" && score >= ESCALATION.toReasoner) out = "reasoner";
+  return out;
+}
+
 export class IntelligentRouter {
   readonly ollamaUrl: string;
   private engine: Engine;
+  private escalate: boolean;
   private laya?: LayaLike;
   private cache = new MemoryCacheService<Omit<RouteDecision, "cached">>();
   private log: (msg: string) => void;
@@ -50,6 +82,7 @@ export class IntelligentRouter {
 
   constructor(private opts: RouterOptions = {}) {
     this.engine = opts.engine ?? "auto";
+    this.escalate = opts.escalate ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_ESCALATE ?? "");
     this.ollamaUrl = opts.ollamaUrl ?? DEFAULT_OLLAMA_URL;
     this.log = opts.log ?? (() => {});
     this.laya = opts.laya;
@@ -103,7 +136,9 @@ export class IntelligentRouter {
     const cached = this.cache.get(prompt);
     if (cached) return { ...cached, cached: true };
 
-    const { tier, score, conf } = this.laya ? await this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
+    const picked = this.laya ? await this.classifyWithLaya(prompt) : classifyWithKeywords(prompt);
+    const { score, conf } = picked;
+    const tier = this.escalate ? escalateTier(picked.tier, score, conf, picked.signal) : picked.tier;
     const decision = {
       tier,
       modelName: this.matchModel(tier),
@@ -134,7 +169,8 @@ export class IntelligentRouter {
     return {
       tier,
       score: Number(result.answers.complexity.score),
-      conf: Number(result.answers.classification.probabilities[tier])
+      conf: Number(result.answers.classification.probabilities[tier]),
+      signal: true // Laya's probabilities are real, so low confidence is meaningful
     };
   }
 
@@ -150,8 +186,11 @@ export class IntelligentRouter {
   }
 }
 
-/** Offline router: counts hint words per tier and estimates complexity from length and keywords. */
-export function classifyWithKeywords(prompt: string): { tier: TierKey; score: number; conf: number } {
+/**
+ * Offline router: counts hint words per tier and estimates complexity from length, code blocks and keywords.
+ * `signal` is false when no hint word matched, so the confidence is a guess and should not trigger escalation.
+ */
+export function classifyWithKeywords(prompt: string): { tier: TierKey; score: number; conf: number; signal: boolean } {
   const text = ` ${prompt.toLowerCase().replace(/[^a-z0-9+#.\s]/g, " ").replace(/\s+/g, " ")} `;
   const counts = ROUTING_TIERS.map(t => ({
     key: t.key,
@@ -167,9 +206,10 @@ export function classifyWithKeywords(prompt: string): { tier: TierKey; score: nu
 
   const base = { micro: 0.3, general: 1.0, coder: 1.4, reasoner: 2.0 }[best.key];
   const lengthBoost = Math.min(1, words / 150);
-  const score = Math.min(3, base + lengthBoost);
+  const codeBoost = prompt.includes("```") ? 0.4 : 0; // pasted code is harder than a question about it
+  const score = Math.min(3, base + lengthBoost + codeBoost);
 
-  return { tier: best.key, score, conf };
+  return { tier: best.key, score, conf, signal: total > 0 };
 }
 
 /** True when every file of the Laya bundle is already in the local cache. */

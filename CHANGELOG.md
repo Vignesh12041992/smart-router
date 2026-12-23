@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Routing: a pick now moves up a tier when the prompt looks harder than its keywords say. Long or code-heavy "chit-chat" goes from `micro` to `general`; very complex prompts go to `reasoner`; low confidence (below 60%, when the engine really saw something) moves up one tier. `SMART_ROUTER_ESCALATE=off` turns this off.
+- Routing: the keyword engine knows more architecture, security and web-development words, and pasted code blocks raise the complexity score.
+- Fix: tools with no session id no longer share one memory just because they run on the same computer. The fallback session is now address + login (hashed) + tool name.
+- Fix: closing the client (Ctrl+C, closed editor, closed dashboard tab) now cancels the request to the model, so it stops generating and billing for an answer nobody reads. Unfinished answers are not saved to memory.
+- Security: updated `body-parser` and `qs` to clear two `npm audit` findings (denial of service).
 - New proxy endpoints for coding tools: `POST /v1/chat/completions` (OpenAI), `POST /v1/messages` (Anthropic / Claude Code), `GET /v1/models`.
 - Claude Code uses its own login by default: only the model changes (Haiku / Sonnet / Opus per tier). No extra key.
 - OpenAI-format requests are routed to a tier, then forwarded to OpenRouter with streaming.

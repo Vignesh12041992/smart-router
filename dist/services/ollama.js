@@ -6,11 +6,14 @@ export async function listOllamaModels(baseUrl, timeoutMs = 3000) {
     return (data.models ?? []).map(m => m.name);
 }
 /** Streams tokens from Ollama's /api/generate. Calls onToken for each piece of text. */
-export async function streamOllama(baseUrl, model, prompt, onToken) {
+export async function streamOllama(baseUrl, model, prompt, onToken, 
+/** Abort to stop Ollama generating, e.g. when the browser tab closes. */
+signal) {
     const res = await fetch(`${baseUrl}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model, prompt, stream: true })
+        body: JSON.stringify({ model, prompt, stream: true }),
+        signal
     });
     if (!res.ok || !res.body) {
         const text = await res.text().catch(() => "");

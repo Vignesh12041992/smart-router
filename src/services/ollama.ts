@@ -10,12 +10,15 @@ export async function streamOllama(
   baseUrl: string,
   model: string,
   prompt: string,
-  onToken: (token: string) => void
+  onToken: (token: string) => void,
+  /** Abort to stop Ollama generating, e.g. when the browser tab closes. */
+  signal?: AbortSignal
 ): Promise<void> {
   const res = await fetch(`${baseUrl}/api/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, prompt, stream: true })
+    body: JSON.stringify({ model, prompt, stream: true }),
+    signal
   });
   if (!res.ok || !res.body) {
     const text = await res.text().catch(() => "");

@@ -16,7 +16,8 @@ export const ROUTING_TIERS = [
         fallbackKeywords: ["coder", "code", "qwen"],
         hintWords: [
             "code", "function", "script", "bug", "debug", "error", "python", "javascript", "typescript", "java",
-            "rust", "golang", "sql", "api", "class", "compile", "regex", "refactor", "unit test", "npm", "git"
+            "rust", "golang", "sql", "api", "class", "compile", "regex", "refactor", "unit test", "npm", "git",
+            "react", "component", "frontend", "backend", "database", "docker", "kubernetes", "stack trace", "exception"
         ]
     },
     {
@@ -25,7 +26,9 @@ export const ROUTING_TIERS = [
         fallbackKeywords: ["deepseek-r1", "reasoning", "r1"],
         hintWords: [
             "prove", "proof", "math", "equation", "calculate", "logic", "puzzle", "reason", "step by step",
-            "theorem", "probability", "derive", "optimize", "algorithm", "complexity"
+            "theorem", "probability", "derive", "optimize", "algorithm", "complexity",
+            "architecture", "system design", "tradeoff", "trade offs", "distributed", "concurrency",
+            "security", "vulnerability", "threat model"
         ]
     },
     {

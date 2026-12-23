@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import { IntelligentRouter, startServer } from "../dist/index.js";
 import { fakeOllama } from "./helpers.js";
 
@@ -37,6 +38,36 @@ test("dashboard API routes and streams answers", async () => {
   } finally {
     await new Promise(r => server.close(r));
     await ollama.close();
+  }
+});
+
+test("dashboard stream stops Ollama when the tab closes", async () => {
+  let cancelled;
+  const ollamaClosed = new Promise(r => { cancelled = r; });
+  const slow = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("Content-Type", "application/x-ndjson");
+      res.write(JSON.stringify({ response: "Hello " }) + "\n");
+      res.on("close", () => cancelled(true)); // keeps "generating" until the connection drops
+    });
+  });
+  await new Promise(r => slow.listen(0, "127.0.0.1", r));
+  const router = new IntelligentRouter({ engine: "keyword", ollamaUrl: `http://127.0.0.1:${slow.address().port}`, models: [] });
+  await router.init();
+  const server = await startServer(router, 0);
+  try {
+    const ctrl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/stream?model=phi:latest&prompt=hi`, { signal: ctrl.signal });
+    await res.body.getReader().read();
+    ctrl.abort();
+    const closed = await Promise.race([ollamaClosed, new Promise(r => setTimeout(() => r(false), 2000))]);
+    assert.equal(closed, true, "Ollama request should have been cancelled");
+  } finally {
+    server.closeAllConnections();
+    slow.closeAllConnections();
+    await new Promise(r => server.close(r));
+    await new Promise(r => slow.close(r));
   }
 });
 

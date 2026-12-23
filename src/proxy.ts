@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { Readable } from "stream";
 import type { Express, Request, Response } from "express";
 import {
@@ -51,10 +52,12 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
 
   /**
    * One conversation = one session. Clients can pin it with the X-Smart-Router-Session header.
-   * Claude Code sends a per-conversation id in metadata.user_id. Otherwise each client address is one session.
+   * Claude Code sends a per-conversation id in metadata.user_id. Otherwise the session is one tool on one
+   * machine: address + login + tool name, so a script and an editor on localhost no longer share memory.
+   * (Two windows of the same tool still do. Send X-Smart-Router-Session to separate them.)
    */
   const sessionOf = (req: Request, body: any): string =>
-    String(req.headers["x-smart-router-session"] ?? body.metadata?.user_id ?? body.user ?? `client:${req.ip}`);
+    String(req.headers["x-smart-router-session"] ?? body.metadata?.user_id ?? body.user ?? clientSession(req));
 
   /**
    * Hands a request that carries no history of its own the earlier turns of its session, as real
@@ -154,16 +157,23 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
   };
 
   const forward = async (res: Response, format: "openai" | "anthropic", url: string, headers: Record<string, string>, body: unknown, onReply?: (reply: string) => void) => {
+    // If the client goes away (Ctrl+C, closed editor), stop the upstream request too. Otherwise the
+    // model keeps generating, and you keep paying for, an answer nobody will read.
+    const abort = new AbortController();
+    res.on("close", () => { if (!res.writableFinished) abort.abort(); });
+
     let upstreamRes: globalThis.Response;
     try {
-      upstreamRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+      upstreamRes = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: abort.signal });
     } catch (err: any) {
+      if (abort.signal.aborted) return; // the client left; nobody to tell
       return sendError(res, format, 502, `Could not reach ${new URL(url).host}: ${err.message}`);
     }
     res.status(upstreamRes.status);
     res.setHeader("Content-Type", upstreamRes.headers.get("content-type") ?? "application/json");
     if (!upstreamRes.body) return res.end();
     const stream = Readable.fromWeb(upstreamRes.body as any);
+    stream.on("error", () => res.end()); // aborted, or the upstream dropped: just stop (also avoids an unhandled error)
     stream.pipe(res);
     if (onReply && upstreamRes.ok) {
       const decoder = new TextDecoder();
@@ -301,6 +311,14 @@ export function lastUserText(messages: any[]): string {
     }
   }
   return "";
+}
+
+/** A stable id for "this tool on this machine". The key is hashed, so it never shows in logs, headers or stores. */
+export function clientSession(req: Pick<Request, "ip" | "headers">): string {
+  const auth = String(req.headers.authorization ?? req.headers["x-api-key"] ?? "");
+  const agent = String(req.headers["user-agent"] ?? "");
+  const id = createHash("sha256").update(`${req.ip}\n${auth}\n${agent}`).digest("hex").slice(0, 16);
+  return `client:${id}`;
 }
 
 function queryString(req: Request): string {

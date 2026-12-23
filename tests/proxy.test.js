@@ -46,6 +46,43 @@ async function setup(apiKey = "sk-or-server", claudeProvider = "openrouter") {
 const post = (url, body, headers = {}) =>
   fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
 
+test("when the client disconnects mid-stream, the upstream request is cancelled", async () => {
+  let cancelled;
+  const upstreamClosed = new Promise(r => { cancelled = r; });
+  const slow = http.createServer((req, res) => {
+    req.resume();
+    req.on("end", () => {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`);
+      res.on("close", () => cancelled(true)); // never ends by itself: only a disconnect can finish it
+    });
+  });
+  await new Promise(r => slow.listen(0, "127.0.0.1", r));
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const server = await startServer(router, 0, "127.0.0.1", {
+    upstreamUrl: `http://127.0.0.1:${slow.address().port}/api/v1`, apiKey: "sk-or-x", models: MODELS, memory: false
+  });
+  try {
+    const ctrl = new AbortController();
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "debug my python function" }] }),
+      signal: ctrl.signal
+    });
+    await res.body.getReader().read(); // the first piece has arrived
+    ctrl.abort();                      // the user closes their editor
+    const closed = await Promise.race([upstreamClosed, new Promise(r => setTimeout(() => r(false), 2000))]);
+    assert.equal(closed, true, "upstream request should have been cancelled");
+  } finally {
+    server.closeAllConnections();
+    slow.closeAllConnections();
+    await new Promise(r => server.close(r));
+    await new Promise(r => slow.close(r));
+  }
+});
+
 test("OpenAI endpoint routes by prompt and forwards to OpenRouter", async () => {
   const { base, upstream, close } = await setup();
   try {
