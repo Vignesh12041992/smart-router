@@ -237,6 +237,8 @@ and the dashboard need it.
 
 **Rate-limit headers.** `retry-after`, `request-id` and the `anthropic-ratelimit-*` / `x-ratelimit-*` headers from the model are passed back, so clients can back off properly.
 
+**Sharing on a network.** `smart-router serve --host 0.0.0.0` makes Smart Router reachable from other computers, and prints a warning. Those callers must send their own API key; the server's `OPENROUTER_API_KEY` is used only for callers on the same computer unless `SMART_ROUTER_SHARE_KEY=on`. There is no login on Smart Router itself, so keep it behind a firewall or VPN.
+
 ## Install
 
 You need [Node.js](https://nodejs.org) 20 or newer.
@@ -313,6 +315,7 @@ All settings are optional environment variables.
 | `SMART_ROUTER_<TIER>_MODEL` | `openrouter/free` | OpenRouter model per tier |
 | `SMART_ROUTER_ESCALATE` | on | `off` stops long, complex or unsure prompts moving up a tier |
 | `SMART_ROUTER_FALLBACK` | on | `off` stops retrying on the general model when the reasoner is rate limited or down |
+| `SMART_ROUTER_SHARE_KEY` | off | `on` lets callers from other computers use the server's `OPENROUTER_API_KEY`. By default it is for local callers only |
 | `SMART_ROUTER_MEMORY` | on | `off` turns memory off |
 | `SMART_ROUTER_MEMORY_TOKENS` | `2000` | Most tokens of earlier context per request |
 | `OMNIROUTE_URL`, `OMNIROUTE_API_KEY` | — | Keep memory in an OmniRoute server |

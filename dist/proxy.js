@@ -3,6 +3,11 @@ import { Readable } from "stream";
 import { DEFAULT_ANTHROPIC_URL, DEFAULT_OPENROUTER_URL, claudeModels, openRouterModels, normalizeUrl } from "./config/registry.js";
 import { memoryFromEnv, historyMessages, replyText } from "./services/memory.js";
 /** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
+/** True when the request comes from this computer (127.0.0.0/8, ::1, or the IPv4-mapped form of those). */
+export function isLocalAddress(addr) {
+    return !!addr && /^(::1|127\.\d+\.\d+\.\d+|::ffff:127\.\d+\.\d+\.\d+)$/.test(addr);
+}
+const isLocal = (req) => isLocalAddress(req.socket.remoteAddress);
 const isRetryable = (status) => status === 429 || status >= 500;
 /**
  * Upstream headers worth handing back to the client: they tell its own retry logic how long to wait and
@@ -40,6 +45,7 @@ export function mountProxy(app, router, opts = {}) {
     const upstream = normalizeUrl(opts.upstreamUrl ?? process.env.OPENROUTER_BASE_URL ?? DEFAULT_OPENROUTER_URL);
     const models = opts.models ?? openRouterModels();
     const serverKey = opts.apiKey ?? process.env.OPENROUTER_API_KEY;
+    const shareKey = opts.shareKey ?? /^(on|true|1|yes)$/i.test(process.env.SMART_ROUTER_SHARE_KEY ?? "");
     const claudeProvider = opts.claudeProvider ?? (process.env.SMART_ROUTER_CLAUDE_PROVIDER === "openrouter" ? "openrouter" : "anthropic");
     const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
     const claudeTiers = opts.claudeModels ?? claudeModels();
@@ -223,9 +229,12 @@ export function mountProxy(app, router, opts = {}) {
         const force = parseForce(req.headers["x-smart-router-force"]);
         if (force.error)
             return sendError(res, format, 400, force.error);
-        const key = clientKey(req) ?? serverKey;
+        // The server's own key is only for callers on this computer, unless sharing is switched on. Otherwise
+        // `serve --host 0.0.0.0` would let anyone on the network spend it.
+        const key = clientKey(req) ?? (shareKey || isLocal(req) ? serverKey : undefined);
         if (!key) {
-            return sendError(res, format, 401, "No OpenRouter API key. Set OPENROUTER_API_KEY, or send it as your tool's API key.");
+            return sendError(res, format, 401, "No OpenRouter API key. Send it as your tool's API key" +
+                (serverKey ? " (the server's own key is only used for local callers; SMART_ROUTER_SHARE_KEY=on changes that)." : ", or set OPENROUTER_API_KEY on the server."));
         }
         if (!Array.isArray(body.messages))
             return sendError(res, format, 400, "Request body needs a \"messages\" array.");
