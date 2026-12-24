@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Security: the server's own `OPENROUTER_API_KEY` is now used only for callers on the same computer. With `--host 0.0.0.0`, other computers must send their own key, or the owner sets `SMART_ROUTER_SHARE_KEY=on`. `serve` warns when it listens on a non-local address.
 - Fallback: if the router picked Opus and it answers 429 or 5xx before streaming starts, the request is retried on Sonnet (`X-Smart-Router-Fallback` shows it). `SMART_ROUTER_FALLBACK=off` turns it off.
 - Override: `X-Smart-Router-Force: opus|sonnet|haiku|<tier>|auto` forces a tier for one request. Unknown values are a 400.
 - Rate limits: `retry-after`, `request-id` and `anthropic-ratelimit-*` / `x-ratelimit-*` headers from the model are passed back to the client.

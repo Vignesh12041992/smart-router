@@ -405,3 +405,32 @@ test("a forced request never falls back", async () => {
   assert.deepEqual(t.calls, ["c-opus"]);
   await t.close();
 });
+
+import os from "node:os";
+
+test("isLocalAddress recognises loopback only", async () => {
+  const { isLocalAddress } = await import("../dist/index.js");
+  for (const a of ["127.0.0.1", "127.1.2.3", "::1", "::ffff:127.0.0.1"]) assert.equal(isLocalAddress(a), true, a);
+  for (const a of ["192.168.1.5", "10.0.0.2", "::ffff:10.0.0.2", "8.8.8.8", "", undefined]) assert.equal(isLocalAddress(a), false, String(a));
+});
+
+test("the server's OpenRouter key is not used for callers from other computers unless sharing is on", async t => {
+  const lan = Object.values(os.networkInterfaces()).flat().find(i => i && i.family === "IPv4" && !i.internal);
+  if (!lan) return t.skip("no non-loopback network interface on this machine");
+  for (const shareKey of [false, true]) {
+    const upstream = await fakeOpenRouter();
+    const router = new IntelligentRouter({ engine: "keyword", models: [] });
+    await router.init();
+    const server = await startServer(router, 0, "0.0.0.0", { upstreamUrl: upstream.url, apiKey: "sk-or-server", models: MODELS, shareKey });
+    const port = server.address().port;
+    const body = { messages: [{ role: "user", content: "hi" }] };
+    const remote = await post(`http://${lan.address}:${port}/v1/chat/completions`, body);
+    const local = await post(`http://127.0.0.1:${port}/v1/chat/completions`, body);
+    const own = await post(`http://${lan.address}:${port}/v1/chat/completions`, body, { Authorization: "Bearer sk-or-theirs" });
+    assert.equal(remote.status, shareKey ? 200 : 401, `remote, shareKey=${shareKey}`);
+    assert.equal(local.status, 200, "local caller always works");
+    assert.equal(own.status, 200, "a caller's own key always works");
+    await new Promise(r => server.close(r));
+    await upstream.close();
+  }
+});
