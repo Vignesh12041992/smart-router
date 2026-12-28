@@ -239,6 +239,8 @@ and the dashboard need it.
 
 **Fallback.** If the router picked `reasoner` (Opus) and it answers 429 or 5xx, the same request is retried once on the general model (Sonnet). The reply carries `X-Smart-Router-Fallback: <from> -> <to> (<status>)`, and `X-Smart-Router-Tier`/`-Model` show what actually answered. This only happens before the answer starts streaming, never for forced requests or explicit models, and `SMART_ROUTER_FALLBACK=off` turns it off.
 
+**Timeouts.** If a model has not started answering after 2 minutes (`SMART_ROUTER_UPSTREAM_TIMEOUT_MS`), Smart Router gives up on it. A routed Opus request then falls back to Sonnet like any other failure (`X-Smart-Router-Fallback: ... (timeout)`); otherwise you get a `504` that says what happened. The timer stops as soon as the answer starts, so long answers are never cut off. A stream that stalls halfway is not timed out.
+
 **Rate-limit headers.** `retry-after`, `request-id` and the `anthropic-ratelimit-*` / `x-ratelimit-*` headers from the model are passed back, so clients can back off properly.
 
 **Sharing on a network.** `smart-router serve --host 0.0.0.0` makes Smart Router reachable from other computers, and prints a warning. Those callers must send their own API key; the server's `OPENROUTER_API_KEY` is used only for callers on the same computer unless `SMART_ROUTER_SHARE_KEY=on`. There is no login on Smart Router itself, so keep it behind a firewall or VPN.
@@ -320,6 +322,7 @@ All settings are optional environment variables.
 | `SMART_ROUTER_ESCALATE` | on | `off` stops long, complex or unsure prompts moving up a tier |
 | `SMART_ROUTER_FALLBACK` | on | `off` stops retrying on the general model when the reasoner is rate limited or down |
 | `SMART_ROUTER_SHARE_KEY` | off | `on` lets callers from other computers use the server's `OPENROUTER_API_KEY`. By default it is for local callers only |
+| `SMART_ROUTER_UPSTREAM_TIMEOUT_MS` | `120000` | How long to wait for a model to start answering before giving up. `0` waits forever |
 | `SMART_ROUTER_MEMORY` | on | `off` turns memory off |
 | `SMART_ROUTER_MEMORY_TOKENS` | `2000` | Most tokens of earlier context per request |
 | `OMNIROUTE_URL`, `OMNIROUTE_API_KEY` | — | Keep memory in an OmniRoute server |

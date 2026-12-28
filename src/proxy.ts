@@ -38,6 +38,8 @@ export interface ProxyOptions {
   /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
   shareKey?: boolean;
   fallback?: boolean;
+  /** How long to wait for a model to start answering, in milliseconds. 0 waits forever. Default 120000; SMART_ROUTER_UPSTREAM_TIMEOUT_MS. */
+  upstreamTimeoutMs?: number;
 }
 
 /** One place a request can be sent: where, what, and which tier/model it stands for (for headers and memory). */
@@ -100,6 +102,7 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
   const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
   const claudeTiers = opts.claudeModels ?? claudeModels();
   const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
+  const timeoutMs = opts.upstreamTimeoutMs ?? envNumber("SMART_ROUTER_UPSTREAM_TIMEOUT_MS", 120_000);
   const fallbackOn = opts.fallback ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_FALLBACK ?? "");
 
   /**
@@ -243,13 +246,26 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     let upstreamRes!: globalThis.Response;
     for (let i = 0; i < attempts.length; i++) {
       used = attempts[i];
+      const following = attempts[i + 1];
+      // Each attempt has its own timer for the model to start answering. It stops once the answer
+      // starts, so a long answer is never cut off. A client that leaves still cancels everything.
+      const ctl = new AbortController();
+      abort.signal.addEventListener("abort", () => ctl.abort());
+      let timedOut = false;
+      const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs) : undefined;
       try {
-        upstreamRes = await fetch(used.url, { method: "POST", headers: used.headers, body: JSON.stringify(used.body), signal: abort.signal });
+        upstreamRes = await fetch(used.url, { method: "POST", headers: used.headers, body: JSON.stringify(used.body), signal: ctl.signal });
       } catch (err: any) {
         if (abort.signal.aborted) return; // the client left; nobody to tell
-        return sendError(res, format, 502, `Could not reach ${new URL(used.url).host}: ${err.message}`);
+        const host = new URL(used.url).host;
+        if (!timedOut) return sendError(res, format, 502, `Could not reach ${host}: ${err.message}`);
+        console.error(`[smart-router] ${used.model} did not answer within ${timeoutMs / 1000}s`);
+        if (!following) return sendError(res, format, 504, `${host} did not start answering within ${timeoutMs / 1000} seconds. Try again, or raise SMART_ROUTER_UPSTREAM_TIMEOUT_MS.`);
+        res.setHeader("X-Smart-Router-Fallback", `${used.model} -> ${following.model} (timeout)`);
+        continue;
+      } finally {
+        clearTimeout(timer);
       }
-      const following = attempts[i + 1];
       if (!following || !isRetryable(upstreamRes.status)) break;
       console.error(`[smart-router] ${used.model} answered ${upstreamRes.status}; retrying on ${following.model}`);
       res.setHeader("X-Smart-Router-Fallback", `${used.model} -> ${following.model} (${upstreamRes.status})`);
@@ -438,6 +454,11 @@ function clientKey(req: Request): string | undefined {
   const key = bearer || (req.headers["x-api-key"] as string | undefined);
   // Only forward keys that look like OpenRouter keys; tools often send placeholder values.
   return key?.startsWith("sk-or-") ? key : undefined;
+}
+
+function envNumber(name: string, fallback: number): number {
+  const n = Number(process.env[name]);
+  return process.env[name] !== undefined && process.env[name] !== "" && Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 function sendError(res: Response, format: "openai" | "anthropic", status: number, message: string) {
