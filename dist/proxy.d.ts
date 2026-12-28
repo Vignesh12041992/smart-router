@@ -29,8 +29,13 @@ export interface ProxyOptions {
      * When a routed Opus (reasoner) request is rate limited or fails (429, 5xx) before any answer has started,
      * retry once on the general model. Default on; SMART_ROUTER_FALLBACK=off turns it off.
      */
+    /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
+    shareKey?: boolean;
     fallback?: boolean;
 }
+/** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
+/** True when the request comes from this computer (127.0.0.0/8, ::1, or the IPv4-mapped form of those). */
+export declare function isLocalAddress(addr: string | undefined): boolean;
 /**
  * Reads the X-Smart-Router-Force header: a tier (micro, general, coder, reasoner) or a Claude family name
  * (haiku, sonnet, opus). Empty or "auto" means route normally. Anything else is an error, so a typo is

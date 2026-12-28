@@ -7,6 +7,7 @@ import { normalizeUrl } from "./config/registry.js";
 import { IntelligentRouter, isLayaDownloaded } from "./services/router.js";
 import { streamOllama } from "./services/ollama.js";
 import { startServer } from "./server.js";
+import { isLocalAddress } from "./proxy.js";
 import { importLaya, installLaya, LAYA_HOME } from "./services/laya.js";
 import { memoryFromEnv } from "./services/memory.js";
 import { claudeModels, openRouterModels } from "./config/registry.js";
@@ -41,6 +42,7 @@ Environment:
   SMART_ROUTER_<TIER>_MODEL         OpenRouter model per tier
   SMART_ROUTER_CLAUDE_PROVIDER      Set to "openrouter" to send Claude Code to OpenRouter instead
   SMART_ROUTER_ESCALATE             Move long, complex or unsure prompts up a tier (default: on). "off" turns it off
+  SMART_ROUTER_SHARE_KEY            Let other computers use the server's OpenRouter key (default: off, local callers only)
   SMART_ROUTER_FALLBACK             Retry on the general model if the reasoner returns 429/5xx (default: on). "off" turns it off
   SMART_ROUTER_MEMORY               Conversation memory across model switches (default: on). "off" turns it off
   SMART_ROUTER_MEMORY_TOKENS        Most tokens of earlier context per request (default: 2000); older turns are summarized
@@ -138,6 +140,9 @@ export async function main(argv) {
             const actualPort = typeof addr === "object" && addr ? addr.port : port;
             const base = `http://${values.host ?? "localhost"}:${actualPort}`;
             console.log(`Smart Router running at ${base}  (engine: ${router.activeEngine})\n`);
+            if (!isLocalAddress(values.host ?? "127.0.0.1") && values.host !== "localhost") {
+                console.log(`Warning: listening on ${values.host}, so other computers can reach it. Anyone who can connect can send requests through it. They need their own API key, unless SMART_ROUTER_SHARE_KEY=on, which also lets them use yours. Use a firewall or VPN.\n`);
+            }
             console.log("Point your coding tool at it:");
             const viaOpenRouter = process.env.SMART_ROUTER_CLAUDE_PROVIDER === "openrouter";
             const fmt = (t) => Object.entries(t).map(([k, v]) => `${k}=${v}`).join("  ");
