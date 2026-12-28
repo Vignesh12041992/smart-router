@@ -1,6 +1,7 @@
 import type { Express, Request } from "express";
 import { type TierKey } from "./config/registry.js";
 import type { IntelligentRouter } from "./services/router.js";
+import { UsageStats } from "./services/stats.js";
 import { type ConversationMemory } from "./services/memory.js";
 /**
  * Where Claude Code requests (/v1/messages) go:
@@ -25,13 +26,15 @@ export interface ProxyOptions {
      * Defaults to the built-in store (see memoryFromEnv). false turns it off.
      */
     memory?: ConversationMemory | false;
+    /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
+    shareKey?: boolean;
     /**
      * When a routed Opus (reasoner) request is rate limited or fails (429, 5xx) before any answer has started,
      * retry once on the general model. Default on; SMART_ROUTER_FALLBACK=off turns it off.
      */
-    /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
-    shareKey?: boolean;
     fallback?: boolean;
+    /** Where to count tokens and cost per request (served at /api/stats). A new one is made if not given. */
+    stats?: UsageStats;
 }
 /** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
 /** True when the request comes from this computer (127.0.0.0/8, ::1, or the IPv4-mapped form of those). */

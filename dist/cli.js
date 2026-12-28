@@ -42,6 +42,7 @@ Environment:
   SMART_ROUTER_<TIER>_MODEL         OpenRouter model per tier
   SMART_ROUTER_CLAUDE_PROVIDER      Set to "openrouter" to send Claude Code to OpenRouter instead
   SMART_ROUTER_ESCALATE             Move long, complex or unsure prompts up a tier (default: on). "off" turns it off
+  SMART_ROUTER_BASELINE_MODEL       Model that /api/stats compares your cost against (default: claude-opus-5-5)
   SMART_ROUTER_SHARE_KEY            Let other computers use the server's OpenRouter key (default: off, local callers only)
   SMART_ROUTER_FALLBACK             Retry on the general model if the reasoner returns 429/5xx (default: on). "off" turns it off
   SMART_ROUTER_MEMORY               Conversation memory across model switches (default: on). "off" turns it off

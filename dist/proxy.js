@@ -1,6 +1,7 @@
 import { createHash } from "crypto";
 import { Readable } from "stream";
 import { DEFAULT_ANTHROPIC_URL, DEFAULT_OPENROUTER_URL, claudeModels, openRouterModels, normalizeUrl } from "./config/registry.js";
+import { UsageStats, usageFromReply } from "./services/stats.js";
 import { memoryFromEnv, historyMessages, replyText } from "./services/memory.js";
 /** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
 /** True when the request comes from this computer (127.0.0.0/8, ::1, or the IPv4-mapped form of those). */
@@ -50,6 +51,7 @@ export function mountProxy(app, router, opts = {}) {
     const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
     const claudeTiers = opts.claudeModels ?? claudeModels();
     const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
+    const stats = opts.stats ?? new UsageStats();
     const fallbackOn = opts.fallback ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_FALLBACK ?? "");
     /**
      * Opus is the tier that is rate limited or overloaded most often, and Sonnet can usually still answer.
@@ -171,14 +173,14 @@ export function mountProxy(app, router, opts = {}) {
         const next = fallbackFor(tier, !!force.tier);
         if (next && claudeTiers[next] !== model)
             attempts.push(attemptOn(next, claudeTiers[next]));
-        await forward(res, "anthropic", attempts, path === "messages" ? saveTurn(session, prompt, claudeSummarizer(headers)) : undefined);
+        await forward(res, "anthropic", attempts, path === "messages" ? saveTurn(session, prompt, claudeSummarizer(headers)) : undefined, path === "messages");
     };
     /**
      * Sends the request to the first attempt and, if that is rate limited or fails before any answer has
      * started, to the next one. Once an answer is streaming it cannot be switched, so errors that arrive
      * later in the stream are passed on as they are.
      */
-    const forward = async (res, format, attempts, onReply) => {
+    const forward = async (res, format, attempts, onReply, track = true) => {
         // If the client goes away (Ctrl+C, closed editor), stop the upstream request too. Otherwise the
         // model keeps generating, and you keep paying for, an answer nobody will read.
         const abort = new AbortController();
@@ -216,12 +218,27 @@ export function mountProxy(app, router, opts = {}) {
         const stream = Readable.fromWeb(upstreamRes.body);
         stream.on("error", () => res.end()); // aborted, or the upstream dropped: just stop (also avoids an unhandled error)
         stream.pipe(res);
-        if (onReply && upstreamRes.ok) {
+        if ((onReply || track) && upstreamRes.ok) {
             const decoder = new TextDecoder();
-            let raw = "";
-            stream.on("data", chunk => { if (raw.length < 400_000)
-                raw += decoder.decode(chunk, { stream: true }); });
-            stream.on("end", () => onReply(replyText(raw), used));
+            let raw = ""; // the reply text, for memory (capped)
+            let head = ""; // first and last part of the reply, for the token counts
+            let tail = "";
+            stream.on("data", chunk => {
+                const text = decoder.decode(chunk, { stream: true });
+                if (raw.length < 400_000)
+                    raw += text;
+                if (head.length < 8_000)
+                    head += text;
+                tail = (tail + text).slice(-8_000);
+            });
+            stream.on("end", () => {
+                if (track)
+                    stats.record({
+                        tier: used.tier, model: used.model, usage: usageFromReply(head, tail),
+                        fellBack: used !== attempts[0], forced: !!res.getHeader("X-Smart-Router-Forced")
+                    });
+                onReply?.(replyText(raw), used);
+            });
         }
     };
     const handle = (format) => async (req, res) => {

@@ -320,6 +320,7 @@ All settings are optional environment variables.
 | `SMART_ROUTER_ESCALATE` | on | `off` stops long, complex or unsure prompts moving up a tier |
 | `SMART_ROUTER_FALLBACK` | on | `off` stops retrying on the general model when the reasoner is rate limited or down |
 | `SMART_ROUTER_SHARE_KEY` | off | `on` lets callers from other computers use the server's `OPENROUTER_API_KEY`. By default it is for local callers only |
+| `SMART_ROUTER_BASELINE_MODEL` | `claude-opus-5-5` | Model that `/api/stats` compares your cost against |
 | `SMART_ROUTER_MEMORY` | on | `off` turns memory off |
 | `SMART_ROUTER_MEMORY_TOKENS` | `2000` | Most tokens of earlier context per request |
 | `OMNIROUTE_URL`, `OMNIROUTE_API_KEY` | — | Keep memory in an OmniRoute server |
@@ -344,6 +345,8 @@ All settings are optional environment variables.
 | `POST` | `/api/route` with `{"prompt": "..."}` | The routing decision only |
 | `GET` | `/api/stream?model=...&prompt=...&session=...` | Dashboard answer from Ollama (Server-Sent Events) |
 | `GET` | `/api/status` | Engine, Ollama status, models, memory mode |
+| `GET` | `/api/stats` | Requests, tokens, cost and savings since start (see below) |
+| `POST` | `/api/stats/reset` | Zero the counters (local callers only) |
 
 Every routed response carries headers that show what happened:
 
@@ -363,6 +366,22 @@ curl -X POST http://localhost:3000/api/route \
   -d '{"prompt": "write a bash script"}'
 ```
 
+### Usage and savings
+
+`GET /api/stats` shows what routing has done since Smart Router started, read from the token counts the models return (prompts and replies are not stored):
+
+```sh
+curl -s http://localhost:3000/api/stats
+```
+
+```json
+{ "requests": 42, "inputTokens": 61200, "outputTokens": 9800, "costUsd": 0.31,
+  "baselineModel": "claude-opus-5-5", "baselineCostUsd": 0.72, "savedUsd": 0.41, "savedPercent": 56.9,
+  "fallbacks": 1, "forced": 2, "byTier": { "micro": { "requests": 20, "...": "..." } }, "byModel": { "...": "..." } }
+```
+
+`savedUsd` compares the actual cost with sending the same tokens to the baseline model (Opus by default; change with `SMART_ROUTER_BASELINE_MODEL`). Prices are built in for the Claude 4.5 and 5.5 models (`src/services/stats.ts`); requests on other models are counted but not priced (`requestsWithoutPrice`). Cached input is counted at the normal input price, so costs are slightly on the high side. Counters live in memory and reset when you restart.
+
 ## Use it as a library
 
 ```js
@@ -376,7 +395,7 @@ console.log(decision.tier, decision.modelName);   // "coder" "qwen2.5-coder:7b"
 
 Also exported: `startServer`, `createApp`, `mountProxy`, `classifyWithKeywords`, `ROUTING_TIERS`,
 `claudeModels`, `openRouterModels`, `fitToClaudeModel`, `estimateTokens`, `lastUserText`,
-`escalateTier`, `ESCALATION`, `ConversationMemory`, `LocalStore`, `OmniRouteStore`, `memoryFromEnv`, `listOllamaModels`,
+`escalateTier`, `ESCALATION`, `UsageStats`, `ConversationMemory`, `LocalStore`, `OmniRouteStore`, `memoryFromEnv`, `listOllamaModels`,
 `streamOllama`.
 
 ## Engines and the Laya model

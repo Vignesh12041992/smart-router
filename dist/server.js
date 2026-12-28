@@ -2,17 +2,27 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { streamOllama } from "./services/ollama.js";
-import { mountProxy } from "./proxy.js";
+import { mountProxy, isLocalAddress } from "./proxy.js";
+import { UsageStats } from "./services/stats.js";
 import { memoryFromEnv, historyText } from "./services/memory.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export function createApp(router, proxy = {}) {
     const app = express();
     app.use(express.json({ limit: "50mb" })); // coding tools send large contexts
     const memory = proxy.memory === undefined ? memoryFromEnv() : proxy.memory || undefined;
-    mountProxy(app, router, { ...proxy, memory: memory ?? false });
+    const stats = proxy.stats ?? new UsageStats();
+    mountProxy(app, router, { ...proxy, memory: memory ?? false, stats });
     app.use(express.static(path.join(__dirname, "../public")));
     app.get("/api/status", (_req, res) => {
         res.json({ engine: router.activeEngine, ollamaOnline: router.ollamaOnline, models: router.ollamaModels, memory: memory?.kind ?? "off" });
+    });
+    app.get("/api/stats", (_req, res) => { res.json(stats.snapshot()); });
+    app.post("/api/stats/reset", (req, res) => {
+        // Resetting changes shared state, so only callers on this computer may do it.
+        if (!isLocalAddress(req.socket.remoteAddress))
+            return res.status(403).json({ error: "Only local callers can reset stats." });
+        stats.reset();
+        res.json({ ok: true });
     });
     app.post("/api/route", async (req, res) => {
         try {

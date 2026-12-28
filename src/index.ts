@@ -4,6 +4,7 @@ export { listOllamaModels, streamOllama } from "./services/ollama.js";
 export { createApp, startServer } from "./server.js";
 export { mountProxy, isLocalAddress, clientSession, lastUserText, fitToClaudeModel, estimateTokens, type ProxyOptions, type ClaudeProvider } from "./proxy.js";
 export { openRouterModels, DEFAULT_OPENROUTER_MODELS, claudeModels, DEFAULT_CLAUDE_MODELS } from "./config/registry.js";
+export { UsageStats, usageFromReply, priceOf, PRICES, type Usage } from "./services/stats.js";
 export {
   ConversationMemory, LocalStore, OmniRouteStore, memoryFromEnv,
   type MemoryStore, type SessionState, type Summarizer, type Turn
