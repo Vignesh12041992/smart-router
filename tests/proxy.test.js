@@ -434,3 +434,75 @@ test("the server's OpenRouter key is not used for callers from other computers u
     await upstream.close();
   }
 });
+
+/** Upstream that waits `hang[model]` ms before it starts answering ("never" = until the test ends). */
+async function setupSlow(hang, extra = {}, bodyDelay = 0) {
+  const calls = [];
+  const sockets = new Set();
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", c => (raw += c));
+    req.on("end", () => {
+      const model = JSON.parse(raw || "{}").model;
+      calls.push(model);
+      const answer = () => {
+        if (res.destroyed) return;
+        res.setHeader("Content-Type", "application/json");
+        res.writeHead(200);
+        res.write('{"model":"' + model + '",');
+        setTimeout(() => { if (!res.destroyed) res.end('"ok":true}'); }, bodyDelay);
+      };
+      if (hang[model] === "never") return;
+      setTimeout(answer, hang[model] ?? 0);
+    });
+  });
+  upstream.on("connection", s => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+  await new Promise(r => upstream.listen(0, "127.0.0.1", r));
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const server = await startServer(router, 0, "127.0.0.1", {
+    claudeProvider: "anthropic", anthropicUrl: `http://127.0.0.1:${upstream.address().port}/v1`, claudeModels: CLAUDE, ...extra
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const close = async () => { sockets.forEach(s => s.destroy()); server.closeAllConnections?.(); await new Promise(r => server.close(r)); await new Promise(r => upstream.close(r)); };
+  return { base, calls, close };
+}
+
+test("a model that never starts answering gives a 504 instead of hanging", async () => {
+  const t = await setupSlow({ "c-sonnet": "never" }, { upstreamTimeoutMs: 200 });
+  try {
+    const started = Date.now();
+    const res = await post(`${t.base}/v1/messages`, claudeMsg("write a short poem about rain"), KEY);
+    assert.equal(res.status, 504);
+    assert.match(await res.text(), /did not start answering within 0\.2 seconds/);
+    assert.ok(Date.now() - started < 3000);
+  } finally { await t.close(); }
+});
+
+test("when Opus times out, the request falls back to Sonnet", async () => {
+  const t = await setupSlow({ "c-opus": "never" }, { upstreamTimeoutMs: 200 });
+  try {
+    const res = await post(`${t.base}/v1/messages`, claudeMsg(HARD), KEY);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("x-smart-router-fallback"), /c-opus -> c-sonnet \(timeout\)/);
+    assert.equal(res.headers.get("x-smart-router-model"), "c-sonnet");
+    assert.deepEqual(t.calls, ["c-opus", "c-sonnet"]);
+  } finally { await t.close(); }
+});
+
+test("the timeout only covers the wait for the first byte, never a long answer", async () => {
+  const t = await setupSlow({}, { upstreamTimeoutMs: 200 }, 600); // answer starts at once but takes 600 ms to finish
+  try {
+    const res = await post(`${t.base}/v1/messages`, claudeMsg("write a short poem about rain"), KEY);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { model: "c-sonnet", ok: true });
+  } finally { await t.close(); }
+});
+
+test("a timeout of 0 waits as long as it takes", async () => {
+  const t = await setupSlow({ "c-sonnet": 400 }, { upstreamTimeoutMs: 0 });
+  try {
+    const res = await post(`${t.base}/v1/messages`, claudeMsg("write a short poem about rain"), KEY);
+    assert.equal(res.status, 200);
+  } finally { await t.close(); }
+});

@@ -50,6 +50,7 @@ export function mountProxy(app, router, opts = {}) {
     const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
     const claudeTiers = opts.claudeModels ?? claudeModels();
     const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
+    const timeoutMs = opts.upstreamTimeoutMs ?? envNumber("SMART_ROUTER_UPSTREAM_TIMEOUT_MS", 120_000);
     const fallbackOn = opts.fallback ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_FALLBACK ?? "");
     /**
      * Opus is the tier that is rate limited or overloaded most often, and Sonnet can usually still answer.
@@ -188,15 +189,31 @@ export function mountProxy(app, router, opts = {}) {
         let upstreamRes;
         for (let i = 0; i < attempts.length; i++) {
             used = attempts[i];
+            const following = attempts[i + 1];
+            // Each attempt has its own timer for the model to start answering. It stops once the answer
+            // starts, so a long answer is never cut off. A client that leaves still cancels everything.
+            const ctl = new AbortController();
+            abort.signal.addEventListener("abort", () => ctl.abort());
+            let timedOut = false;
+            const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs) : undefined;
             try {
-                upstreamRes = await fetch(used.url, { method: "POST", headers: used.headers, body: JSON.stringify(used.body), signal: abort.signal });
+                upstreamRes = await fetch(used.url, { method: "POST", headers: used.headers, body: JSON.stringify(used.body), signal: ctl.signal });
             }
             catch (err) {
                 if (abort.signal.aborted)
                     return; // the client left; nobody to tell
-                return sendError(res, format, 502, `Could not reach ${new URL(used.url).host}: ${err.message}`);
+                const host = new URL(used.url).host;
+                if (!timedOut)
+                    return sendError(res, format, 502, `Could not reach ${host}: ${err.message}`);
+                console.error(`[smart-router] ${used.model} did not answer within ${timeoutMs / 1000}s`);
+                if (!following)
+                    return sendError(res, format, 504, `${host} did not start answering within ${timeoutMs / 1000} seconds. Try again, or raise SMART_ROUTER_UPSTREAM_TIMEOUT_MS.`);
+                res.setHeader("X-Smart-Router-Fallback", `${used.model} -> ${following.model} (timeout)`);
+                continue;
             }
-            const following = attempts[i + 1];
+            finally {
+                clearTimeout(timer);
+            }
             if (!following || !isRetryable(upstreamRes.status))
                 break;
             console.error(`[smart-router] ${used.model} answered ${upstreamRes.status}; retrying on ${following.model}`);
@@ -392,6 +409,10 @@ function clientKey(req) {
     const key = bearer || req.headers["x-api-key"];
     // Only forward keys that look like OpenRouter keys; tools often send placeholder values.
     return key?.startsWith("sk-or-") ? key : undefined;
+}
+function envNumber(name, fallback) {
+    const n = Number(process.env[name]);
+    return process.env[name] !== undefined && process.env[name] !== "" && Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 function sendError(res, format, status, message) {
     if (format === "anthropic")

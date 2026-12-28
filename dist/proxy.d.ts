@@ -32,6 +32,8 @@ export interface ProxyOptions {
     /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
     shareKey?: boolean;
     fallback?: boolean;
+    /** How long to wait for a model to start answering, in milliseconds. 0 waits forever. Default 120000; SMART_ROUTER_UPSTREAM_TIMEOUT_MS. */
+    upstreamTimeoutMs?: number;
 }
 /** Overloaded (529), rate limited (429) and server errors can clear on another model. A bad request (4xx) will not. */
 /** True when the request comes from this computer (127.0.0.0/8, ::1, or the IPv4-mapped form of those). */
