@@ -5,6 +5,7 @@ import {
   DEFAULT_ANTHROPIC_URL, DEFAULT_OPENROUTER_URL, claudeModels, openRouterModels, normalizeUrl, type TierKey
 } from "./config/registry.js";
 import type { IntelligentRouter } from "./services/router.js";
+import { UsageStats, usageFromReply } from "./services/stats.js";
 import { memoryFromEnv, historyMessages, replyText, type ConversationMemory, type Summarizer } from "./services/memory.js";
 
 /**
@@ -31,13 +32,15 @@ export interface ProxyOptions {
    * Defaults to the built-in store (see memoryFromEnv). false turns it off.
    */
   memory?: ConversationMemory | false;
+  /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
+  shareKey?: boolean;
   /**
    * When a routed Opus (reasoner) request is rate limited or fails (429, 5xx) before any answer has started,
    * retry once on the general model. Default on; SMART_ROUTER_FALLBACK=off turns it off.
    */
-  /** Let callers from other computers use the server's OpenRouter key. Default off; SMART_ROUTER_SHARE_KEY=on turns it on. */
-  shareKey?: boolean;
   fallback?: boolean;
+  /** Where to count tokens and cost per request (served at /api/stats). A new one is made if not given. */
+  stats?: UsageStats;
 }
 
 /** One place a request can be sent: where, what, and which tier/model it stands for (for headers and memory). */
@@ -100,6 +103,7 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
   const anthropicUrl = normalizeUrl(opts.anthropicUrl ?? process.env.SMART_ROUTER_ANTHROPIC_URL ?? DEFAULT_ANTHROPIC_URL);
   const claudeTiers = opts.claudeModels ?? claudeModels();
   const memory = opts.memory === undefined ? memoryFromEnv() : opts.memory || undefined;
+  const stats = opts.stats ?? new UsageStats();
   const fallbackOn = opts.fallback ?? !/^(off|false|0|no)$/i.test(process.env.SMART_ROUTER_FALLBACK ?? "");
 
   /**
@@ -225,7 +229,7 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     const next = fallbackFor(tier, !!force.tier);
     if (next && claudeTiers[next] !== model) attempts.push(attemptOn(next, claudeTiers[next]));
     await forward(res, "anthropic", attempts,
-      path === "messages" ? saveTurn(session, prompt, claudeSummarizer(headers)) : undefined);
+      path === "messages" ? saveTurn(session, prompt, claudeSummarizer(headers)) : undefined, path === "messages");
   };
 
   /**
@@ -233,7 +237,7 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
    * started, to the next one. Once an answer is streaming it cannot be switched, so errors that arrive
    * later in the stream are passed on as they are.
    */
-  const forward = async (res: Response, format: "openai" | "anthropic", attempts: Attempt[], onReply?: (reply: string, used: Attempt) => void) => {
+  const forward = async (res: Response, format: "openai" | "anthropic", attempts: Attempt[], onReply?: (reply: string, used: Attempt) => void, track = true) => {
     // If the client goes away (Ctrl+C, closed editor), stop the upstream request too. Otherwise the
     // model keeps generating, and you keep paying for, an answer nobody will read.
     const abort = new AbortController();
@@ -267,11 +271,24 @@ export function mountProxy(app: Express, router: IntelligentRouter, opts: ProxyO
     const stream = Readable.fromWeb(upstreamRes.body as any);
     stream.on("error", () => res.end()); // aborted, or the upstream dropped: just stop (also avoids an unhandled error)
     stream.pipe(res);
-    if (onReply && upstreamRes.ok) {
+    if ((onReply || track) && upstreamRes.ok) {
       const decoder = new TextDecoder();
-      let raw = "";
-      stream.on("data", chunk => { if (raw.length < 400_000) raw += decoder.decode(chunk, { stream: true }); });
-      stream.on("end", () => onReply(replyText(raw), used));
+      let raw = "";   // the reply text, for memory (capped)
+      let head = "";  // first and last part of the reply, for the token counts
+      let tail = "";
+      stream.on("data", chunk => {
+        const text = decoder.decode(chunk, { stream: true });
+        if (raw.length < 400_000) raw += text;
+        if (head.length < 8_000) head += text;
+        tail = (tail + text).slice(-8_000);
+      });
+      stream.on("end", () => {
+        if (track) stats.record({
+          tier: used.tier, model: used.model, usage: usageFromReply(head, tail),
+          fellBack: used !== attempts[0], forced: !!res.getHeader("X-Smart-Router-Forced")
+        });
+        onReply?.(replyText(raw), used);
+      });
     }
   };
 

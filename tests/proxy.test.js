@@ -434,3 +434,79 @@ test("the server's OpenRouter key is not used for callers from other computers u
     await upstream.close();
   }
 });
+
+import { usageFromReply, UsageStats } from "../dist/index.js";
+
+test("usageFromReply reads Anthropic JSON, Anthropic streams and OpenAI replies", () => {
+  assert.deepEqual(usageFromReply("", '{"content":[],"usage":{"input_tokens":12,"output_tokens":34}}'), { input: 12, output: 34 });
+  const head = 'event: message_start\ndata: {"message":{"usage":{"input_tokens":100,"cache_read_input_tokens":50,"output_tokens":1}}}\n';
+  const tail = 'event: message_delta\ndata: {"usage":{"output_tokens":7}}\n\nevent: message_stop\n';
+  assert.deepEqual(usageFromReply(head, tail), { input: 150, output: 7 });
+  assert.deepEqual(usageFromReply("", '{"usage":{"prompt_tokens":5,"completion_tokens":9}}'), { input: 5, output: 9 });
+  assert.equal(usageFromReply("data: hello", "data: [DONE]"), undefined);
+});
+
+test("UsageStats prices requests and compares them with the baseline model", () => {
+  const s = new UsageStats("claude-opus-5-5");
+  s.record({ tier: "micro", model: "claude-haiku-4-5", usage: { input: 1000, output: 100 } });
+  s.record({ tier: "reasoner", model: "claude-opus-5-5", usage: { input: 1000, output: 100 }, fellBack: true });
+  s.record({ tier: "general", model: "some/unknown-model", usage: { input: 10, output: 10 } });
+  s.record({ tier: "general", model: "claude-sonnet-5-5" });
+  const x = s.snapshot();
+  assert.equal(x.requests, 4);
+  assert.equal(x.costUsd, 0.0075);
+  assert.equal(x.baselineCostUsd, 0.012);
+  assert.equal(x.savedUsd, 0.0045);
+  assert.equal(x.savedPercent, 37.5);
+  assert.equal(x.fallbacks, 1);
+  assert.equal(x.requestsWithoutPrice, 1);
+  assert.equal(x.requestsWithoutUsage, 1);
+  assert.equal(x.byTier.micro.requests, 1);
+  s.reset();
+  assert.equal(s.snapshot().requests, 0);
+});
+
+test("/api/stats counts tokens and cost from real replies, streamed or not, and ignores count_tokens", async () => {
+  const upstream = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", c => (raw += c));
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      if (req.url.includes("count_tokens")) { res.setHeader("Content-Type", "application/json"); return res.end('{"input_tokens":999}'); }
+      if (body.stream) {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.write('event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1000,"output_tokens":1}}}\n\n');
+        res.write('event: content_block_delta\ndata: {"delta":{"text":"ok"}}\n\n');
+        return res.end('event: message_delta\ndata: {"usage":{"output_tokens":100}}\n\n');
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ content: [{ type: "text", text: "ok" }], usage: { input_tokens: 1000, output_tokens: 100 } }));
+    });
+  });
+  await new Promise(r => upstream.listen(0, "127.0.0.1", r));
+  const router = new IntelligentRouter({ engine: "keyword", models: [] });
+  await router.init();
+  const real = { micro: "claude-haiku-4-5", general: "claude-sonnet-5-5", coder: "claude-sonnet-5-5", reasoner: "claude-opus-5-5" };
+  const server = await startServer(router, 0, "127.0.0.1", {
+    claudeProvider: "anthropic", anthropicUrl: `http://127.0.0.1:${upstream.address().port}/v1`, claudeModels: real
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const KEYS = { "x-api-key": "sk-ant-test" };
+  await (await post(`${base}/v1/messages`, claudeMsg("hi"), KEYS)).text();
+  await (await post(`${base}/v1/messages`, claudeMsg(HARD, { stream: true }), KEYS)).text();
+  await (await post(`${base}/v1/messages/count_tokens`, claudeMsg("hi"), KEYS)).text();
+  await new Promise(r => setTimeout(r, 50)); // the count is written when the stream ends
+  const stats = await (await fetch(`${base}/api/stats`)).json();
+  assert.equal(stats.requests, 2);
+  assert.equal(stats.inputTokens, 2000);
+  assert.equal(stats.outputTokens, 200);
+  assert.equal(stats.costUsd, 0.0075);
+  assert.equal(stats.savedPercent, 37.5);
+  assert.equal(stats.byTier.micro.requests, 1);
+  assert.equal(stats.byModel["claude-opus-5-5"].requests, 1);
+  const reset = await fetch(`${base}/api/stats/reset`, { method: "POST" });
+  assert.equal(reset.status, 200);
+  assert.equal((await (await fetch(`${base}/api/stats`)).json()).requests, 0);
+  await new Promise(r => server.close(r));
+  await new Promise(r => upstream.close(r));
+});
